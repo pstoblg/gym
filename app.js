@@ -687,6 +687,12 @@ function setLoad(e, s, date){ return hasWeight(e)? effW(e, s.w, date)*num(s.r) :
 function e1rm(e, s, date){ const r=num(s.r), w=effW(e, s.w, date); if(!r||!w||!hasWeight(e)) return 0; return r===1? w : w*(1+Math.min(r,15)/30); }
 function sessionVolume(ses){ let v=0; (ses.exercises||[]).forEach(e=>e.sets.forEach(s=>{ if(s.done) v+=setLoad(e,s,ses.date); })); return v; }
 function sessionSets(ses){ let n=0; (ses.exercises||[]).forEach(e=>e.sets.forEach(s=>{ if(s.done) n++; })); return n; }
+/* average duration (start → end of the last exercise, no stretching) of the last 10 saved workouts of the same template */
+function avgWoTime(a){
+  const L = doneSessions().filter(s=> isGym(s) && s.id!==a.id && s.start && s.end && (s.tplKey? s.tplKey===a.key : s.type===a.type))
+    .map(s=>s.end-s.start).filter(d=> d>=5*60000 && d<=5*3600000).slice(-10);
+  return L.length? { ms: L.reduce((x,y)=>x+y,0)/L.length, n: L.length } : null;
+}
 function doneSessions(){ return sortSessions(S.sessions.filter(s=>s.status==='done')); }
 // "Other activity" entries (golf, swimming …) are logged like a workout but never count for the training plan
 const isGym = s => !s.activity;
@@ -1339,7 +1345,8 @@ function viewWorkout(){
   const left = inSteps()? `<button class="icon" data-act="exPrev" ${a.view===0?'disabled':''} aria-label="Previous exercise">‹</button>`
     : a.stage!=='checkin'? '<button class="icon" data-act="back" aria-label="Back">‹</button>' : '<span></span>';
   const right = inSteps()? '<button class="icon" data-act="exAddOpen" aria-label="Add exercise">＋</button>' : '<span></span>';
-  const head = `<div class="wohead">${left}<div class="mid"><b class="t-${a.type}">${esc(woLabel(a))}</b> · ${where}<br><span class="clock" id="elapsed">${fmtClock((a.end||Date.now())-a.start)}</span></div>${right}</div>` + stepBar();
+  const avg = avgWoTime(a);
+  const head = `<div class="wohead">${left}<div class="mid"><b class="t-${a.type}">${esc(woLabel(a))}</b> · ${where}<br><span class="clock" id="elapsed">${fmtClock((a.end||Date.now())-a.start)}</span>${avg? `<span class="avgt" title="Average of your last ${avg.n} ${esc(woLabel(a))} workouts"> · avg ${fmtDur(avg.ms)}</span>`:''}</div>${right}</div>` + stepBar();
   if(a.stage==='checkin'){
     const pre=a.pre||{}, mus=woMuscles(a);
     return head + `<div class="eyebrow">Before you start</div><div class="exname" style="margin:2px 0 12px">How do you feel?</div>
