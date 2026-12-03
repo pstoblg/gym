@@ -1346,7 +1346,7 @@ function viewWorkout(){
     : a.stage!=='checkin'? '<button class="icon" data-act="back" aria-label="Back">‹</button>' : '<span></span>';
   const right = inSteps()? '<button class="icon" data-act="exAddOpen" aria-label="Add exercise">＋</button>' : '<span></span>';
   const avg = avgWoTime(a);
-  const head = `<div class="wohead">${left}<div class="mid"><b class="t-${a.type}">${esc(woLabel(a))}</b> · ${where}<br><span class="clock" id="elapsed">${fmtClock((a.end||Date.now())-a.start)}</span>${avg? `<span class="avgt" title="Average of your last ${avg.n} ${esc(woLabel(a))} workouts"> · avg ${fmtDur(avg.ms)}</span>`:''}</div>${right}</div>` + stepBar();
+  const head = `<div class="wohead">${left}<div class="mid"><b class="t-${a.type}">${esc(woLabel(a))}</b> · ${where}<br><span class="clock" id="elapsed">${fmtClock((a.end||Date.now())-a.start)}</span>${avg? `<span class="avgt" title="Average of your last ${avg.n} ${esc(woLabel(a))} workouts"> · avg ${fmtDur(avg.ms)} (est. ${fmtTime(a.start+avg.ms)})</span>`:''}</div>${right}</div>` + stepBar();
   if(a.stage==='checkin'){
     const pre=a.pre||{}, mus=woMuscles(a);
     return head + `<div class="eyebrow">Before you start</div><div class="exname" style="margin:2px 0 12px">How do you feel?</div>
