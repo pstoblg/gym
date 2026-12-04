@@ -45,12 +45,16 @@ if(!URL_BASE || !KEY){ console.error('config.local.json needs "url" and "key"');
 
 fs.mkdirSync(TRAIN_DIR, {recursive:true});
 const NOTES = path.join(TRAIN_DIR, 'coach-notes.md');
+const FOOD = path.join(TRAIN_DIR, 'food'); // food photos from the Food tab (scans), named <date>_<id>.jpg
+fs.mkdirSync(FOOD, {recursive:true});
 const CHATS = path.join(TRAIN_DIR, 'chats'); // one transcript per chat, so the coach can look into earlier chats
 fs.mkdirSync(CHATS, {recursive:true});
 if(!fs.existsSync(NOTES)) fs.writeFileSync(NOTES, '# Coach notes\n\nGoals, injuries, preferences and agreements the coach should remember across chats.\n');
 
 const SYSTEM = `You are the user's personal gym coach, chatting inside their Gym app on their phone.
 Your working folder holds their COMPLETE training record, refreshed with every message:
+- nutrition-log.md: their food diary (Food tab), newest first: nutrition goal (calories, protein, carbs, fat), every logged item per meal, daily totals vs. the day's target. Training days have a slightly higher target, rest days and skipped workouts a lower one.
+- food/: photos of their meals and nutrition labels (the log names the photo of an item).
 - training-log.md: readable log, newest first (workouts with every set, skips with reasons, other activities, check-in/feeling, Apple Health, bodyweight, work hours, the plan and current templates).
 - gym-data.json: the raw app data (sessions, bodyweight, templates, plan, settings, workout in progress) for exact lookups.
 - chats/: transcripts of ALL chats with the user (one file per chat, name = date + title). Every chat is a fresh session, so when the user refers to an earlier conversation ("like we said", "the plan from last week"), search there.
@@ -58,7 +62,11 @@ Your working folder holds their COMPLETE training record, refreshed with every m
 You have full permission to read everything here. Look things up in the data instead of guessing, and quote real numbers (dates, weights, reps).
 Weights are kg. For bodyweight exercises (kind "bw") the weight is the TOTAL (bodyweight + added).
 Answer like a good coach texting: direct, concrete, short paragraphs or short lists; the screen is a phone. Use the user's language.
-You can't change the app's data; if a change is needed, tell the user exactly what to change in the app.`;
+You can't change the app's data; if a change is needed, tell the user exactly what to change in the app.
+For food questions think like a sports nutritionist: hit protein first, fit the remaining calories, suggest real foods with grams, consider their training that day.`;
+// food photo scans: one quick, tool-light run that only reads the image and answers with JSON
+const SCAN_SYSTEM = `You read food photos and nutrition labels for a calorie and macro tracker and answer ONLY with the JSON object the user asks for.
+Estimate portions realistically. Never add any text outside the JSON.`;
 
 const running = new Map(); // job id -> child process
 const LIMIT_FILE = path.join(DATA_DIR, 'usage.json'); // last known usage, survives a restart
@@ -95,16 +103,27 @@ function writeData(files){
   }
 }
 
+function writeImages(images){
+  for(const [name, b64] of Object.entries(images||{})){
+    if(!/^[\w.-]+\.(jpe?g|png|webp)$/i.test(name)) continue;
+    fs.writeFileSync(path.join(FOOD, name), Buffer.from(String(b64), 'base64'));
+  }
+  // keep the newest 300 photos
+  const all = fs.readdirSync(FOOD).filter(f=>/\.(jpe?g|png|webp)$/i.test(f)).sort();
+  for(const f of all.slice(0, Math.max(0, all.length-300))) try{ fs.unlinkSync(path.join(FOOD, f)); }catch(e){}
+}
+
 async function runJob(job){
   if(running.has(job.id)) return;
-  writeData(job.files);
+  writeData(job.files); writeImages(job.images);
+  const scan = job.kind==='scan';
   const model = MODELS.includes(job.model)? job.model : MODELS[0];
   const effort = EFFORTS.includes(job.effort)? job.effort : 'high';
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--model', model, '--effort', effort, '--tools', TOOLS, '--permission-mode', 'acceptEdits',
-    '--strict-mcp-config', '--append-system-prompt', SYSTEM];
+    '--model', model, '--effort', effort, '--tools', scan? 'Read' : TOOLS, '--permission-mode', 'acceptEdits',
+    '--strict-mcp-config', '--append-system-prompt', scan? SCAN_SYSTEM : SYSTEM];
   if(job.session) args.push('--resume', job.session);
-  console.log(`[${ts()}] job ${job.id} ${model}/${effort}${job.session? ' resume '+job.session.slice(0,8) : ' new chat'}`);
+  console.log(`[${ts()}] job ${job.id} ${model}/${effort}${scan? ' food scan' : job.session? ' resume '+job.session.slice(0,8) : ' new chat'}`);
 
   const child = spawn(CLAUDE, args, {cwd:TRAIN_DIR, stdio:['pipe','pipe','pipe'], windowsHide:true});
   running.set(job.id, child); hello();

@@ -73,6 +73,7 @@ function defaultState(){
     sessions: [], bodyweight: [], active: null, healthPending: null, lastChange: 0,
     work: {}, // old work-hours log (feature removed; kept so logged data stays in backups)
     wAck: 0,  // last home-screen button press (op id) already applied
+    food: { goal:null, log:{} }, // calories & macros: goal from the Food wizard, log[date] = eaten items
   };
 }
 function load(){
@@ -131,6 +132,7 @@ function migrate(s){
     }
   }
   if(s.settings.warmRest==null) s.settings.warmRest = 60; // rest after a warm-up set, same for every exercise
+  s.food = Object.assign({goal:null, log:{}}, s.food||{}); if(!s.food.log) s.food.log={};
   s.alts = s.alts || {}; // alternatives per template exercise: {[template name]: [{name, info, kind, muscle}]}, last used first
   s.v = 5;
   return s;
@@ -182,7 +184,9 @@ var wTimer=null, wLastSent='', wFgAt=0;
 function wOn(){ try{ return !!(S.settings.wUrl && S.settings.wKey); }catch(e){ return false; } }
 function wApi(path, body){
   const u = S.settings.wUrl.trim().replace(/\/+$/,'') + path + (path.includes('?')? '&' : '?') + 'k=' + encodeURIComponent(S.settings.wKey.trim());
-  return fetch(u, body===undefined? {cache:'no-store'} : {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body), keepalive:true});
+  if(body===undefined) return fetch(u, {cache:'no-store'});
+  const b=JSON.stringify(body); // keepalive only for small bodies: browsers refuse keepalive requests over 64 KB (training data, photos)
+  return fetch(u, {method:'POST', headers:{'content-type':'application/json'}, body:b, keepalive:b.length<60000});
 }
 // one exercise as the server sees it (u = unit after the reps)
 function wEx(e, i){
@@ -316,7 +320,7 @@ function coachFiles(){
   const raw = JSON.parse(JSON.stringify(S));
   delete raw.settings.wKey; delete raw.settings.wUrl;
   raw.tplHistory = Object.fromEntries(Object.entries(raw.tplHistory||{}).map(([k,l])=>[k, l.map(h=>({v:h.v, at:h.at, note:h.note}))]));
-  return {'training-log.md': coachLog(), 'gym-data.json': JSON.stringify(raw)};
+  return {'training-log.md': coachLog(), 'nutrition-log.md': foodLog(), 'gym-data.json': JSON.stringify(raw)};
 }
 function coachLog(){
   const st=S.settings, L=[], t=ts=>ts? fmtTime(ts) : '?';
@@ -354,15 +358,18 @@ function coachLog(){
 async function coachStatus(){
   if(!wOn()){ coachStat={online:false, noServer:true}; return; }
   try{ coachStat = await (await wApi('/coach/status')).json(); }catch(e){ coachStat={online:false, error:e.message}; }
-  if(VIEW==='coach'){ const el=$('#coachHead'); if(el) el.outerHTML=coachHead(); }
+  const el=$('#coachHead'); if(el) el.outerHTML=coachHead();
 }
-async function coachSend(){
-  const box=$('#coachIn'), text=(box? box.value : coachDraft).trim(); if(!text) return;
+// text: a quick question (Food tab buttons); else what is typed. Chats started in the Food tab are food chats:
+// each of their messages starts with today's numbers (foodCtx), the chat only shows the question.
+async function coachSend(text){
+  const box=$('#coachIn'); text=String(text ?? (box? box.value : coachDraft)).trim(); if(!text) return;
   if(!wOn()){ toast('Set the server address and key first (Settings → Home-screen buttons)'); return; }
   let c=cChat(coachChat);
   if(c && c.msgs.some(m=>m.pending)){ toast('Wait for the answer (or stop it)'); return; }
-  if(!c){ c={id:uid(), title:text.slice(0,48), session:null, created:Date.now(), msgs:[]}; C.chats.unshift(c); coachChat=c.id; }
-  const job={id:uid(), chat:c.id, title:c.title, session:c.session, prompt:text, model:C.model, effort:C.effort, files:coachFiles()};
+  if(!c){ c={id:uid(), title:(VIEW==='food'?'🍽 ':'')+text.slice(0,48), food:VIEW==='food', session:null, created:Date.now(), msgs:[]}; C.chats.unshift(c); coachChat=c.id; }
+  const prompt = c.food? foodCtx()+'\n\n'+text : text;
+  const job={id:uid(), chat:c.id, title:c.title, session:c.session, prompt, model:C.model, effort:C.effort, files:coachFiles()};
   c.msgs.push({role:'user', text, at:Date.now()});
   c.msgs.push({role:'coach', job:job.id, text:'', tools:[], pending:true, model:C.model, effort:C.effort, at:Date.now()});
   c.updated=Date.now(); coachDraft=''; cSave(); render(); coachScroll();
@@ -378,27 +385,29 @@ function coachFinish(chatId, jobId, j){
   if(j.session) c.session=j.session;
   if(j.done){ m.pending=false; if(j.error) m.error=j.error; if(j.stopped) m.stopped=true; if(j.cost!=null) m.cost=j.cost; if(j.usage){ m.usage=j.usage; c.ctx=j.usage.ctx; } if(j.limit && coachStat) coachStat.limit=j.limit; }
   cSave();
-  if(VIEW==='coach' && coachChat===chatId){
+  if(coachChat===chatId && (VIEW==='coach' || (VIEW==='food' && foodSub==='coach'))){
     const el=document.getElementById('cm-'+jobId);
     const near = window.innerHeight+window.scrollY >= document.body.scrollHeight-120;
     if(el){ el.outerHTML=coachMsgHtml(m); if(j.done) render(); if(near) coachScroll(); } else render();
   }
 }
-async function coachPoll(chatId, jobId){
+function coachPoll(chatId, jobId){ return jobPoll(jobId, j=>coachFinish(chatId, jobId, j)); }
+// polls an answer from the server until it is done; onUpdate gets every state (also errors as {done, error})
+async function jobPoll(jobId, onUpdate){
   if(coachPolling.has(jobId)) return; coachPolling.add(jobId);
   let misses=0;
   try{
     for(;;){
       await new Promise(r=>setTimeout(r, document.hidden? 3000 : 800));
       let j; try{ j=await (await wApi('/coach/job?id='+encodeURIComponent(jobId))).json(); misses=0; }
-      catch(e){ if(++misses>40){ coachFinish(chatId, jobId, {done:true, error:'No connection to the server'}); break; } continue; }
-      if(j.missing){ coachFinish(chatId, jobId, {done:true, error:'The answer is gone from the server'}); break; }
-      coachFinish(chatId, jobId, j);
+      catch(e){ if(++misses>40){ onUpdate({done:true, error:'No connection to the server'}); break; } continue; }
+      if(j.missing){ onUpdate({done:true, error:'The answer is gone from the server'}); break; }
+      onUpdate(j);
       if(j.done) break;
     }
   } finally { coachPolling.delete(jobId); }
 }
-function coachResume(){ C.chats.forEach(c=>c.msgs.forEach(m=>{ if(m.pending && m.job) coachPoll(c.id, m.job); })); }
+function coachResume(){ C.chats.forEach(c=>c.msgs.forEach(m=>{ if(m.pending && m.job) coachPoll(c.id, m.job); })); scanResume(); }
 async function coachStop(){
   const c=cChat(coachChat), m=c && c.msgs.find(x=>x.pending); if(!m) return;
   try{ await wApi('/coach/stop', {id:m.job}); }catch(e){}
@@ -473,12 +482,16 @@ function viewCoach(){
       <div class="card" style="margin-top:12px">${list || '<div class="empty">No chats yet. Ask about your training, a plan, an exercise, a pain…</div>'}</div>
       <p class="small muted">Your coach is Claude Code on your PC (your subscription). Every chat is a new session; it sees your whole training record and can look into your earlier chats. Setup: <code>coach/README.md</code> in the repo.</p>`;
   }
+  return coachChatHtml(c, 'coachBack', '‹ Chats');
+}
+// one chat: back button, thread, composer (also used by the Food tab; extra = quick questions above the composer)
+function coachChatHtml(c, backAct, backLabel, extra='', empty='What do you want to talk about?'){
   const msgs = c? c.msgs : [], busy = msgs.some(m=>m.pending);
-  return `<div class="row between" style="margin-bottom:6px"><button class="link" data-act="coachBack">‹ Chats</button>
+  return `<div class="row between" style="margin-bottom:6px"><button class="link" data-act="${backAct}">${backLabel}</button>
       ${c? '<button class="link" style="color:var(--bad)" data-act="coachDel">Delete chat</button>' : ''}</div>
     <h2 class="ell" style="margin:0 0 6px">${c? esc(c.title) : 'New chat'}</h2>${coachHead()}${coachCtxHtml(c)}
-    <div class="cthread">${msgs.map(coachMsgHtml).join('') || '<div class="empty">What do you want to talk about?</div>'}</div>
-    <div class="ccompose">${coachPickers()}
+    <div class="cthread">${msgs.map(coachMsgHtml).join('') || `<div class="empty">${empty}</div>`}</div>
+    <div class="ccompose">${busy? '' : extra}${coachPickers()}
       <div class="crow"><textarea id="coachIn" class="auto" rows="1" placeholder="Message your coach">${esc(coachDraft)}</textarea>
       ${busy? '<button class="danger" data-act="coachStop">■</button>' : '<button class="primary" data-act="coachSend">↑</button>'}</div></div>`;
 }
@@ -855,6 +868,330 @@ function skipStats(){
   return {total:all.length, week:all.filter(s=>s.date>=mon).length, streak};
 }
 
+/* ---- Food: calories & macros (like a food diary app), goal wizard, nutrition coach, photo / label scan ----
+   S.food.goal = {type, sex, age, height, weight, act, kcal, p, c, f, cycle, at} (from the wizard, editable any time)
+   S.food.log[date] = [{id, meal, name, g, kcal, p, c, f, per100?, src:'manual'|'scan'|'label'|'recent', photo?, at}]
+   Day target: with goal.cycle a training day gets a bit more (carbs), a rest day or a skipped workout a bit less,
+   so the week still averages the goal. Scans: the photo goes to the PC coach (same bridge as the Coach tab), Claude Code
+   reads it and answers with JSON; the app shows a form to check it before anything is saved. Scans live in C (not S). */
+const MEALS = [['breakfast','Breakfast','☕'],['lunch','Lunch','🥗'],['dinner','Dinner','🍝'],['snack','Snacks','🍎']];
+const FOOD_GOALS = {
+  muscle:  {l:'Build muscle', e:'💪', kcal:250,  p:2.0, d:'Lean bulk: about +250 kcal a day, lots of protein'},
+  recomp:  {l:'Recomp',       e:'⚖️', kcal:-150, p:2.2, d:'Lose a little fat while building muscle'},
+  maintain:{l:'Maintain',     e:'🎯', kcal:0,    p:1.8, d:'Keep your weight, fuel your training'},
+  lose:    {l:'Lose fat',     e:'🔥', kcal:-450, p:2.2, d:'About −0.4 kg a week, keep your strength'},
+};
+const FOOD_ACT = [[1.4,'Mostly sitting','Office job, few steps (your gym days are counted in)'],[1.55,'A bit on your feet','7–10k steps a day'],
+  [1.7,'Active','10k+ steps or an active job'],[1.85,'Very active','Physical job or lots of sport besides the gym']];
+const SCAN_MODEL = 'claude-sonnet-5-5'; // fast enough for a photo, good at reading labels
+var foodSub = null, foodDay = iso(), fwiz = null, fr = null, scanHint = '', scanMeal = 'lunch';
+const r0 = n => Math.round(num(n)), r1 = n => Math.round(num(n)*10)/10;
+const fmtK = n => r0(n).toLocaleString('de-CH');
+function foodEntries(d){ return (S.food.log[d]||[]); }
+function foodSum(list){ return list.reduce((a,e)=>({kcal:a.kcal+num(e.kcal), p:a.p+num(e.p), c:a.c+num(e.c), f:a.f+num(e.f)}), {kcal:0,p:0,c:0,f:0}); }
+// what kind of day d is for eating: train (workout done or running), active (other activity), skip, plan (training planned), rest
+function foodDayType(d){
+  const ses=S.sessions.filter(s=>s.date===d);
+  if(ses.some(s=>isGym(s) && s.status==='done') || (d===iso() && S.active)) return 'train';
+  if(ses.some(s=>s.activity)) return 'active';
+  if(ses.some(s=>isGym(s) && s.status==='skip')) return 'skip';
+  if(d>=iso()){ const p=planDays(Math.min(15, Math.round((parseISO(d)-parseISO(iso()))/864e5)+1)).find(x=>x.date===d); if(p) return p.key && p.key!=='rest'? 'plan' : 'rest'; }
+  return isRestDay(d)? 'rest' : 'plan';
+}
+function foodTarget(d){
+  const g=S.food.goal; if(!g) return null;
+  const type=foodDayType(d); let delta=0;
+  if(g.cycle){ // ±12 % swing in carbs, weighted so the week averages the goal
+    const nr=S.settings.restDays.length, nt=7-nr, sw=g.kcal*0.12, low=type==='rest'||type==='skip';
+    delta = Math.round((low? -sw*nt/7 : sw*nr/7)/10)*10; }
+  return {kcal:g.kcal+delta, p:g.p, f:g.f, c:Math.max(0, g.c+Math.round(delta/4)), type, delta};
+}
+const DAYTYPE = {train:['🏋️','Training day'], active:['⛳','Active day'], skip:['✕','Workout skipped'], plan:['🏋️','Training planned'], rest:['😴','Rest day']};
+function foodCalc(o){ // Mifflin-St Jeor × activity, then goal; protein & fat per kg, carbs fill the rest
+  const w=num(o.weight)||75, bmr=10*w+6.25*(num(o.height)||178)-5*(num(o.age)||30)+(o.sex==='f'? -161 : 5);
+  const G=FOOD_GOALS[o.type]||FOOD_GOALS.muscle, kcal=Math.round((bmr*(num(o.act)||1.55)+G.kcal)/10)*10;
+  const p=Math.round(w*G.p), f=Math.round(w*0.9), c=Math.max(0, Math.round((kcal-p*4-f*9)/4));
+  return {kcal, p, c, f};
+}
+const lastBW = () => { const l=S.bodyweight.slice().sort((a,b)=>a.date<b.date?-1:1); return l.length? l[l.length-1].kg : ''; };
+
+/* ---- text for the coach ---- */
+function foodLine(e){ return `${e.name}${e.g?` ${r0(e.g)} g`:''}: ${r0(e.kcal)} kcal, P ${r1(e.p)} C ${r1(e.c)} F ${r1(e.f)}${e.photo?` (photo food/${e.photo})`:''}`; }
+function foodLog(){
+  const g=S.food.goal, L=['# Nutrition log', `Exported ${iso()} ${fmtTime(Date.now())}. Newest first. kcal and grams (P protein, C carbs, F fat).`, ''];
+  if(!g){ L.push('No nutrition goal set yet (Food tab → wizard).'); }
+  else { L.push('## Goal', `${(FOOD_GOALS[g.type]||{}).l||g.type}: ${g.kcal} kcal · P ${g.p} g · C ${g.c} g · F ${g.f} g a day (base).`,
+    `Based on: ${g.sex==='f'?'female':'male'}, ${g.age} y, ${g.height} cm, ${g.weight} kg, activity factor ${g.act}. Set ${g.at? new Date(g.at).toISOString().slice(0,10) : '?'}.`,
+    g.cycle? 'Training days a bit more, rest days and skipped workouts a bit less (carbs), so the week averages the goal.' : 'Same target every day.', ''); }
+  L.push('## Days');
+  const days=Object.keys(S.food.log).filter(d=>foodEntries(d).length).sort().reverse().slice(0,90);
+  if(!days.length) L.push('Nothing logged yet.');
+  for(const d of days){
+    const t=foodTarget(d), s=foodSum(foodEntries(d)), dt=DAYTYPE[foodDayType(d)][1];
+    L.push(`### ${d} ${DOW[parseISO(d).getDay()]} · ${dt} · eaten ${fmtK(s.kcal)} kcal, P ${r0(s.p)} C ${r0(s.c)} F ${r0(s.f)}${t?` · target ${fmtK(t.kcal)} kcal, P ${t.p} C ${t.c} F ${t.f}`:''}`);
+    for(const [k,l] of MEALS){ const es=foodEntries(d).filter(e=>e.meal===k); if(es.length) L.push(`- ${l}: ${es.map(foodLine).join('; ')}`); }
+  }
+  return L.join('\n');
+}
+// first lines of every food-chat message: today in numbers (the whole diary is in nutrition-log.md)
+function foodCtx(){
+  const d=iso(), t=foodTarget(d), s=foodSum(foodEntries(d)), ty=foodDayType(d);
+  const ses=S.sessions.filter(x=>x.date===d).map(x=>x.activity? x.activity : `${x.type} ${x.status==='skip'?'skipped':'done'}`).concat(S.active? [`${keyLabel(S.active.key)} running now`] : []);
+  const meals=MEALS.map(([k,l])=>{ const es=foodEntries(d).filter(e=>e.meal===k); return es.length? `${l}: ${es.map(e=>e.name).join(', ')}` : ''; }).filter(Boolean).join(' · ');
+  return `[Asked from the Food tab, ${d} ${DOW[parseISO(d).getDay()]} ${fmtTime(Date.now())}. Today: ${DAYTYPE[ty][1]}${ses.length?` (${ses.join(', ')})`:''}.`
+    + (t? ` Target today ${fmtK(t.kcal)} kcal · P ${t.p} · C ${t.c} · F ${t.f} g (goal: ${(FOOD_GOALS[S.food.goal.type]||{}).l}${t.delta?`, ${t.delta>0?'+':''}${t.delta} kcal for the day type`:''}).` : ' No nutrition goal set yet.')
+    + ` Eaten so far ${fmtK(s.kcal)} kcal · P ${r0(s.p)} · C ${r0(s.c)} · F ${r0(s.f)} g${meals?` (${meals})`:''}.`
+    + (t? ` Left: ${fmtK(t.kcal-s.kcal)} kcal · P ${r0(t.p-s.p)} · C ${r0(t.c-s.c)} · F ${r0(t.f-s.f)} g.` : '')
+    + ` Full diary: nutrition-log.md, training: training-log.md. Answer as their nutrition coach: concrete foods with grams.]`;
+}
+function foodQuick(){
+  const ty=foodDayType(iso()), q=['What’s the best way to fill my macros today?','Ideas for my next meal','How did I eat this week?','Should I change my calories?'];
+  if(ty==='skip') q.unshift('I skipped my workout today – what should I eat?');
+  if(ty==='train' || ty==='plan') q.splice(1, 0, 'What should I eat around my workout?');
+  return q;
+}
+
+/* ---- view ---- */
+function foodRing(t, s){
+  const goal=t? t.kcal : 0, left=goal-s.kcal, frac=goal? Math.min(1, s.kcal/goal) : 0, R=52, L=2*Math.PI*R, over=goal && left<0;
+  return `<div class="fring"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="${R}" class="bg"/>
+      <circle cx="60" cy="60" r="${R}" class="fg${over?' over':''}" stroke-dasharray="${L}" stroke-dashoffset="${L*(1-frac)}" transform="rotate(-90 60 60)"/></svg>
+    <div class="in"><b>${goal? fmtK(Math.abs(left)) : fmtK(s.kcal)}</b><span>${!goal? 'kcal eaten' : over? 'kcal over' : 'kcal left'}</span></div></div>`;
+}
+function foodBar(label, cls, have, goal){
+  const p=goal? Math.min(100, have/goal*100) : 0, over=goal && have>goal*1.05;
+  return `<div class="fmac"><div class="small"><b>${label}</b></div><div class="cbar"><i class="${cls}" style="width:${p}%"></i></div>
+    <div class="small ${over?'err':'muted'}">${r0(have)}${goal?` / ${goal}`:''} g</div></div>`;
+}
+function foodDayLabel(d){ const t=iso(); return d===t? 'Today' : d===addDays(t,-1)? 'Yesterday' : d===addDays(t,1)? 'Tomorrow' : `${DOW[parseISO(d).getDay()]} ${+d.slice(8)}.${+d.slice(5,7)}.`; }
+function viewFood(){
+  if(!coachStat) setTimeout(coachStatus, 0);
+  if(foodSub==='coach'){
+    const c=cChat(coachChat);
+    const chips=`<div class="chips" style="margin-bottom:4px">${foodQuick().map(q=>`<button class="chip" data-act="foodAsk" data-v="${esc(q)}">${esc(q)}</button>`).join('')}</div>`;
+    return coachChatHtml(c, 'foodBack', '‹ Food', chips, 'Ask about your food: tap a question or type your own.');
+  }
+  const d=foodDay, t=foodTarget(d), all=foodEntries(d), s=foodSum(all), ty=foodDayType(d), [ti,tl]=DAYTYPE[ty];
+  const head=`<div class="row between"><h1 style="margin-bottom:6px">Food</h1><button class="link" data-act="foodGoal">${S.food.goal? '🎯 Goal' : ''}</button></div>
+    <div class="row between fdate"><button class="icon ghost" data-act="foodDay" data-v="-1">‹</button><button class="link" data-act="foodDay" data-v="0"><b>${foodDayLabel(d)}</b></button><button class="icon ghost" data-act="foodDay" data-v="1">›</button></div>`;
+  const noGoal = S.food.goal? '' : `<div class="card"><h2>Set your goal first</h2><p class="small muted" style="margin-top:0">Build muscle, lose fat or maintain: the wizard works out calories, protein, carbs and fat for you. You can change it any time.</p><button class="primary big" data-act="foodGoal">🎯 Start the wizard</button></div>`;
+  const dayHint = t && t.delta? `${ti} ${tl} · ${t.delta>0?'+':''}${t.delta} kcal (carbs)` : `${ti} ${tl}`;
+  const sum=`<div class="card fsum">
+      <div class="row between" style="align-items:center">
+        <div class="fside"><b>${fmtK(s.kcal)}</b><span>Eaten</span></div>${foodRing(t, s)}<div class="fside"><b>${t? fmtK(t.kcal) : '–'}</b><span>Goal</span></div></div>
+      <div class="fmacs">${foodBar('Carbs','m-c',s.c,t&&t.c)}${foodBar('Protein','m-p',s.p,t&&t.p)}${foodBar('Fat','m-f',s.f,t&&t.f)}</div>
+      <div class="small muted" style="text-align:center;margin-top:8px">${dayHint}${ty==='skip' && t && t.delta? ' – a bit less today, the week still adds up' : ''}</div></div>`;
+  const scans=(C.scans||[]).filter(x=>x.status!=='saved' && x.status!=='gone');
+  const scanCards = scans.map(x=>`<div class="list-item">${x.thumb?`<img class="fthumb" src="${x.thumb}" alt="">`:'<span>📷</span>'}<div style="flex:1;min-width:0">
+      <b>${x.status==='pending'? 'Analysing your photo…' : x.status==='ready'? esc(scanTitle(x.result)) : 'Scan failed'}</b>
+      <div class="small ${x.status==='error'?'err':'muted'} ell">${x.status==='pending'? 'Your coach is looking at it (PC)' : x.status==='ready'? 'Ready – check and save' : esc(x.error||'')}</div></div>
+      ${x.status==='ready'? `<button class="primary small" data-act="scanOpen" data-v="${x.id}">Check</button>` : x.status==='pending'? '<div class="cdots"><i></i><i></i><i></i></div>' : ''}
+      ${x.status!=='pending'? `<button class="icon ghost" data-act="scanDrop" data-v="${x.id}">✕</button>` : ''}</div>`).join('');
+  const scan=`<div class="row" style="gap:8px;margin-bottom:12px"><button class="primary big" style="flex:2" data-act="foodAdd" data-v="scan">📷 Scan food or label</button>
+      <button class="big" style="flex:1" data-act="foodAdd" data-v="${foodMealNow()}">＋ Add</button></div>${scanCards? `<div class="card" style="padding:4px 16px">${scanCards}</div>` : ''}`;
+  const meals=MEALS.map(([k,l,ic])=>{ const es=all.filter(e=>e.meal===k), ms=foodSum(es);
+    return `<div class="card fmeal"><div class="row between"><div><b>${ic} ${l}</b><div class="small muted">${es.length? `${fmtK(ms.kcal)} kcal · P ${r0(ms.p)} · C ${r0(ms.c)} · F ${r0(ms.f)}` : 'Nothing yet'}</div></div>
+      <button class="icon soft" data-act="foodAdd" data-v="${k}">＋</button></div>
+      ${es.map(e=>`<div class="fitem" data-act="foodEdit" data-v="${e.id}"><div style="flex:1;min-width:0"><span class="ell">${esc(e.name)}</span><span class="small muted">${e.g?`${r0(e.g)} g · `:''}P ${r0(e.p)} · C ${r0(e.c)} · F ${r0(e.f)}</span></div><b class="small">${fmtK(e.kcal)}</b></div>`).join('')}</div>`; }).join('');
+  const chats=C.chats.filter(c=>c.food).slice(0,3);
+  const coach=`<div class="card fcoach"><div class="row between"><h2 style="margin:0">🧑‍🍳 Nutrition coach</h2>${coachStat? (coachStat.online? '<span class="pill" style="color:var(--good)">● online</span>' : '<span class="pill" style="color:var(--bad)">● PC offline</span>') : ''}</div>
+      <p class="small muted" style="margin:4px 0 8px">Knows your goal, what you ate and your training. Tap a question:</p>
+      <div class="chips">${foodQuick().map(q=>`<button class="chip" data-act="foodAsk" data-v="${esc(q)}">${esc(q)}</button>`).join('')}<button class="chip" data-act="foodCoachNew">✎ Own question</button></div>
+      ${chats.length? `<div style="margin-top:8px">${chats.map(c=>{ const last=c.msgs[c.msgs.length-1];
+        return `<div class="list-item" data-act="foodChat" data-v="${c.id}" style="cursor:pointer;padding:8px 0"><div style="flex:1;min-width:0"><b class="ell small">${esc(c.title.replace(/^🍽 /,''))}</b><div class="small muted ell">${last? (last.pending? 'Thinking…' : esc((last.text||'').replace(/\s+/g,' ').slice(0,90))) : ''}</div></div><span class="muted">›</span></div>`; }).join('')}</div>` : ''}</div>`;
+  return head + noGoal + sum + scan + coach + meals + foodWeek();
+}
+function foodWeek(){
+  const days=[...Array(7)].map((_,i)=>addDays(iso(),i-6));
+  const bars=days.map(d=>{ const s=foodSum(foodEntries(d)), t=foodTarget(d), p=t&&t.kcal? Math.min(1.25, s.kcal/t.kcal) : 0;
+    return `<div class="fwk${d===foodDay?' on':''}" data-act="foodPick" data-v="${d}"><div class="b"><i style="height:${p/1.25*100}%" class="${p>1.05?'over':''}"></i><s style="bottom:${100/1.25}%"></s></div><span>${DOW[parseISO(d).getDay()].slice(0,2)}</span></div>`; }).join('');
+  const logged=days.filter(d=>foodEntries(d).length), avg=logged.length? foodSum(logged.flatMap(foodEntries)) : null;
+  return `<div class="card"><h2>Last 7 days</h2><div class="fweek">${bars}</div>
+    <div class="small muted" style="margin-top:6px">${avg? `Average of ${logged.length} logged day${logged.length>1?'s':''}: ${fmtK(avg.kcal/logged.length)} kcal · P ${r0(avg.p/logged.length)} g` : 'Nothing logged yet'}${S.food.goal? ` · goal ${fmtK(S.food.goal.kcal)} kcal, P ${S.food.goal.p} g` : ''}</div></div>`;
+}
+function foodMealNow(){ const h=new Date().getHours(); return h<11? 'breakfast' : h<15? 'lunch' : h<17? 'snack' : h<22? 'dinner' : 'snack'; }
+
+/* ---- goal wizard ---- */
+// a new goal starts at step 1; an existing one opens on its numbers (↺ runs the wizard again)
+function foodWizOpen(){
+  const g=S.food.goal;
+  fwiz = g? {...g, step:3} : {step:0, type:'muscle', sex:'m', age:'', height:'', weight:lastBW(), act:1.55, cycle:true};
+  openModal(foodWizHtml());
+}
+function foodWizHtml(){
+  const w=fwiz, n=4, steps=`<div class="steps">${[...Array(n)].map((_,i)=>`<i class="${i<w.step?'done':i===w.step?'cur':''}"></i>`).join('')}</div>`;
+  const nav=(ok=true)=>`<div class="row" style="margin-top:16px">${w.step? '<button class="big" style="flex:1" data-act="fwBack">‹ Back</button>' : ''}<button class="primary big" style="flex:2" data-act="fwNext" ${ok?'':'disabled'}>${w.step===n-1? 'Save goal ✓' : 'Next ›'}</button></div>`;
+  if(w.step===0) return `${steps}<h2>What’s your goal?</h2>${Object.entries(FOOD_GOALS).map(([k,G])=>`<button class="big fchoice ${w.type===k?'on':''}" data-act="fwSet" data-k="type" data-v="${k}"><span>${G.e}</span><div><b>${G.l}</b><div class="small muted">${G.d}</div></div></button>`).join('')}${nav()}`;
+  if(w.step===1){ const ok=num(w.age)>0 && num(w.height)>0 && num(w.weight)>0;
+    return `${steps}<h2>About you</h2><div class="seg">${[['m','Male'],['f','Female']].map(([k,l])=>`<button class="${w.sex===k?'on':''}" data-act="fwSet" data-k="sex" data-v="${k}">${l}</button>`).join('')}</div>
+      <div class="grid3"><div><label class="f">Age</label><input inputmode="numeric" data-fw="age" value="${esc(w.age)}" placeholder="years"></div>
+      <div><label class="f">Height</label><input inputmode="numeric" data-fw="height" value="${esc(w.height)}" placeholder="cm"></div>
+      <div><label class="f">Weight</label><input inputmode="decimal" data-fw="weight" value="${esc(w.weight)}" placeholder="kg"></div></div>
+      <p class="small muted">Weight is filled in from your last bodyweight entry.</p>${nav(ok).replace('data-act="fwNext"','data-act="fwNext" id="fwNext"')}`; }
+  if(w.step===2) return `${steps}<h2>How active are you besides the gym?</h2>${FOOD_ACT.map(([f,l,d])=>`<button class="big fchoice ${num(w.act)===f?'on':''}" data-act="fwSet" data-k="act" data-v="${f}"><div><b>${l}</b><div class="small muted">${d}</div></div></button>`).join('')}${nav()}`;
+  const c=w;
+  return `${steps}<h2>Your daily targets</h2><p class="small muted" style="margin-top:0">${FOOD_GOALS[w.type].e} ${FOOD_GOALS[w.type].l} · ${FOOD_GOALS[w.type].d}. Change any number; carbs fill up the rest.</p>
+    <div class="grid2"><div><label class="f">Calories (kcal)</label><input inputmode="numeric" data-fw="kcal" value="${c.kcal}"></div>
+    <div><label class="f">Protein (g)</label><input inputmode="numeric" data-fw="p" value="${c.p}"></div>
+    <div><label class="f">Fat (g)</label><input inputmode="numeric" data-fw="f" value="${c.f}"></div>
+    <div><label class="f">Carbs (g)</label><input inputmode="numeric" data-fw="c" value="${c.c}"></div></div>
+    <div class="row between"><button class="link" data-act="fwReset">↺ Calculate again</button><button class="link" data-act="fwRestart">Change goal / body data ›</button></div>
+    <label class="row" style="margin-top:12px;gap:10px;align-items:flex-start"><input type="checkbox" data-fw="cycle" style="width:auto;margin-top:4px" ${w.cycle?'checked':''}>
+      <span><b>Follow my training</b><br><span class="small muted">Training days a bit more (carbs), rest days and skipped workouts a bit less. The week still averages your target.</span></span></label>
+    ${nav()}`;
+}
+function foodWizInput(t){
+  const k=t.dataset.fw;
+  if(k==='cycle'){ fwiz.cycle=t.checked; return; }
+  fwiz[k]=t.value;
+  if(['kcal','p','f'].includes(k)){ fwiz.c=Math.max(0, Math.round((num(fwiz.kcal)-num(fwiz.p)*4-num(fwiz.f)*9)/4)); const el=$('[data-fw="c"]'); if(el) el.value=fwiz.c; }
+  if(k==='c'){ fwiz.kcal=Math.round(num(fwiz.p)*4+num(fwiz.f)*9+num(fwiz.c)*4); const el=$('[data-fw="kcal"]'); if(el) el.value=fwiz.kcal; }
+  if(fwiz.step===1){ const b=$('#fwNext'); if(b) b.disabled=!(num(fwiz.age)>0 && num(fwiz.height)>0 && num(fwiz.weight)>0); }
+}
+function foodWizNext(){
+  const w=fwiz;
+  if(w.step<3){ w.step++; if(w.step===3) Object.assign(w, foodCalc(w)); openModal(foodWizHtml()); return; } // new inputs: calculate again
+  const g={type:w.type, sex:w.sex, age:r0(w.age), height:r0(w.height), weight:r1(w.weight), act:num(w.act), kcal:r0(w.kcal), p:r0(w.p), c:r0(w.c), f:r0(w.f), cycle:!!w.cycle, at:Date.now()};
+  S.food.goal=g; save(); fwiz=null; closeModal(); render(); toast(`Goal saved: ${fmtK(g.kcal)} kcal · P ${g.p} g`);
+}
+
+/* ---- add / edit: one form for manual entries, recent foods, scans and editing ----
+   fr = {date, meal, items:[{name, g, kcal, p, c, f, per100?}], editId?, scanId?, src, photo?, title?, note?}
+   An item with per100 (nutrition label) is computed from its grams; else changing grams scales its numbers. */
+function foodRecent(){
+  const seen=new Set(), out=[];
+  for(const d of Object.keys(S.food.log).sort().reverse()) for(const e of foodEntries(d).slice().reverse()){
+    const k=e.name.toLowerCase(); if(seen.has(k)) continue; seen.add(k); out.push(e); if(out.length>=20) return out; }
+  return out;
+}
+function foodAddSheet(meal){
+  scanMeal=meal==='scan'? foodMealNow() : meal;
+  const rec=foodRecent();
+  return `<h2>${meal==='scan'? '📷 Scan' : 'Add to'} ${MEALS.find(m=>m[0]===scanMeal)[1]}</h2>
+    <div class="seg">${MEALS.map(([k,l])=>`<button class="${scanMeal===k?'on':''}" data-act="foodMeal" data-v="${k}">${l}</button>`).join('')}</div>
+    <div class="card"><b>📷 Photo or screenshot</b><p class="small muted" style="margin:2px 0 8px">Your plate, a snack, a menu – or the nutrition label on the back of a package. Your coach reads it and you check the numbers before it is saved.</p>
+      <input id="scanHint" placeholder="Optional: what / how much (e.g. “half of it”, “250 g”)" value="${esc(scanHint)}">
+      <button class="primary big" style="margin-top:8px" data-act="scanPick">📷 Take or choose a photo</button></div>
+    <button class="big" data-act="foodManual">✍️ Enter manually</button>
+    ${rec.length? `<h3 style="margin-top:16px">Recent</h3><div class="card" style="padding:4px 16px">${rec.map(e=>`<div class="list-item" data-act="foodRecent" data-v="${e.id}" style="cursor:pointer;padding:9px 0"><div style="flex:1;min-width:0"><span class="ell">${esc(e.name)}</span><span class="small muted">${e.g?`${r0(e.g)} g · `:''}${fmtK(e.kcal)} kcal · P ${r0(e.p)}</span></div><span style="color:var(--accent);font-weight:700">＋</span></div>`).join('')}</div>` : ''}`;
+}
+const foodFind = id => { for(const d of Object.keys(S.food.log)){ const e=foodEntries(d).find(x=>x.id===id); if(e) return [d,e]; } return []; };
+function frItem(e){ const it={name:e.name||'', g:e.g||'', kcal:e.kcal||0, p:e.p||0, c:e.c||0, f:e.f||0}; if(e.per100) it.per100={...e.per100}; return it; }
+function frOpen(o){ fr=Object.assign({date:foodDay, meal:scanMeal, items:[], src:'manual'}, o); openModal(frHtml()); }
+function frCalc(it){ if(!it.per100) return; const k=num(it.g)/100; for(const x of ['kcal','p','c','f']) it[x]=r1(num(it.per100[x])*k); }
+function frItemHtml(it, i){
+  const one=fr.items.length===1, del=one? '' : `<button class="link" style="color:var(--bad)" data-act="frDel" data-v="${i}">Remove</button>`;
+  const field=(k,l,v,extra='')=>`<div><label class="f">${l}</label><input inputmode="decimal" data-fr="${k}" data-i="${i}" value="${esc(v)}"${extra}></div>`;
+  const per = it.per100? `<div class="small muted" style="margin-top:8px">Per 100 ${it.unit||'g'} (from the label)</div><div class="grid2 f4">${field('per.kcal','kcal',it.per100.kcal)}${field('per.p','Protein',it.per100.p)}${field('per.c','Carbs',it.per100.c)}${field('per.f','Fat',it.per100.f)}</div>
+      <div class="ftot small" id="frt-${i}">${frTot(it)}</div>` : `<div class="grid2 f4">${field('kcal','kcal',r0(it.kcal))}${field('p','Protein g',r1(it.p))}${field('c','Carbs g',r1(it.c))}${field('f','Fat g',r1(it.f))}</div>`;
+  return `<div class="card fritem"><div class="row between"><b class="small muted">${one? '' : 'Item '+(i+1)}</b>${del}</div>
+    <input data-fr="name" data-i="${i}" value="${esc(it.name)}" placeholder="What did you eat?">
+    <div style="margin-top:8px"><label class="f" style="margin-top:0">Amount (${it.unit||'g'})</label><input inputmode="decimal" data-fr="g" data-i="${i}" value="${esc(it.g)}" placeholder="optional"></div>${per}</div>`;
+}
+const frTot = it => `= ${fmtK(it.kcal)} kcal · P ${r1(it.p)} · C ${r1(it.c)} · F ${r1(it.f)} g`;
+function frHtml(){
+  const s=foodSum(fr.items), editing=!!fr.editId;
+  const conf = fr.confidence? ` · confidence: ${esc(fr.confidence)}` : '';
+  return `<h2>${editing? 'Edit' : fr.scanId? 'Is this right?' : 'Add food'}</h2>
+    ${fr.scanId? `<p class="small muted" style="margin-top:0">${fr.thumb?`<img class="fthumb big" src="${fr.thumb}" alt="">`:''}${esc(fr.note||'')}${conf}. Check the numbers, then save.</p>` : ''}
+    <div class="row" style="gap:6px"><select data-fr="meal" style="flex:1">${MEALS.map(([k,l])=>`<option value="${k}" ${fr.meal===k?'selected':''}>${l}</option>`).join('')}</select>
+      <input type="date" data-fr="date" value="${fr.date}" style="flex:1"></div>
+    <div style="margin-top:10px">${fr.items.map(frItemHtml).join('')}</div>
+    ${editing? '' : '<button class="link" data-act="frAddItem">＋ Another item</button>'}
+    <div class="card" style="margin-top:8px;text-align:center"><b id="frSum">${fmtK(s.kcal)} kcal · P ${r0(s.p)} · C ${r0(s.c)} · F ${r0(s.f)}</b></div>
+    <button class="primary big" data-act="frSave">${fr.scanId? 'Looks right ✓ Save' : 'Save'}</button>
+    ${editing? '<button class="danger big" style="margin-top:8px" data-act="frRemove">Delete</button>' : ''}
+    <button class="ghost big" style="margin-top:8px" data-act="closeModal">Cancel</button>`;
+}
+function frInput(t){
+  const k=t.dataset.fr;
+  if(k==='meal' || k==='date'){ fr[k]=t.value; return; }
+  const it=fr.items[+t.dataset.i]; if(!it) return;
+  if(k==='name'){ it.name=t.value; return; }
+  if(k.startsWith('per.')){ it.per100[k.slice(4)]=t.value; frCalc(it); }
+  else if(k==='g'){ const old=num(it.g), nw=num(t.value); it.g=t.value;
+    if(it.per100) frCalc(it);
+    else if(old>0 && nw>0){ const f=nw/old; for(const x of ['kcal','p','c','f']){ it[x]=r1(num(it[x])*f); const el=$(`[data-fr="${x}"][data-i="${t.dataset.i}"]`); if(el) el.value=x==='kcal'? r0(it[x]) : it[x]; } } }
+  else it[k]=t.value;
+  const tot=$('#frt-'+t.dataset.i); if(tot) tot.textContent=frTot(it);
+  const s=foodSum(fr.items), el=$('#frSum'); if(el) el.textContent=`${fmtK(s.kcal)} kcal · P ${r0(s.p)} · C ${r0(s.c)} · F ${r0(s.f)}`;
+}
+function frSave(){
+  const items=fr.items.filter(it=>String(it.name).trim() || num(it.kcal));
+  if(!items.length){ toast('Enter what you ate'); return; }
+  if(items.some(it=>!String(it.name).trim())){ toast('Every item needs a name'); return; }
+  const mk=it=>{ const e={id:uid(), meal:fr.meal, name:String(it.name).trim(), g:num(it.g)||0, kcal:r0(it.kcal), p:r1(it.p), c:r1(it.c), f:r1(it.f), src:fr.src, at:Date.now()};
+    if(it.per100) e.per100={kcal:num(it.per100.kcal), p:num(it.per100.p), c:num(it.per100.c), f:num(it.per100.f)};
+    if(fr.photo) e.photo=fr.photo; return e; };
+  if(fr.editId){ const [d0]=foodFind(fr.editId); if(d0) S.food.log[d0]=foodEntries(d0).filter(x=>x.id!==fr.editId);
+    const e=mk(items[0]); e.id=fr.editId; (S.food.log[fr.date]=S.food.log[fr.date]||[]).push(e); }
+  else (S.food.log[fr.date]=S.food.log[fr.date]||[]).push(...items.map(mk));
+  if(fr.scanId){ const sc=(C.scans||[]).find(x=>x.id===fr.scanId); if(sc){ sc.status='saved'; cSave(); } }
+  const s=foodSum(items); foodDay=fr.date; save(); fr=null; closeModal(); render();
+  toast(`Saved: ${fmtK(s.kcal)} kcal · P ${r0(s.p)} g`);
+}
+
+/* ---- scan: photo → PC coach (Claude Code reads the image) → JSON → the form above ---- */
+function scanTitle(r){ return !r? '' : r.type==='label'? (r.name||'Nutrition label') : (r.title || (r.items||[]).map(i=>i.name).join(', ') || 'Meal'); }
+function shrink(file, max, q){
+  return new Promise((res, rej)=>{
+    const img=new Image(), u=URL.createObjectURL(file);
+    img.onload=()=>{ const k=Math.min(1, max/Math.max(img.width, img.height)), cv=document.createElement('canvas');
+      cv.width=Math.round(img.width*k); cv.height=Math.round(img.height*k); cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(u); res(cv.toDataURL('image/jpeg', q)); };
+    img.onerror=()=>{ URL.revokeObjectURL(u); rej(new Error('This image can’t be read')); };
+    img.src=u; });
+}
+function scanPrompt(name, hint){
+  return `Look at the image food/${name} (use Read). It is a photo or screenshot of food (meal, plate, snack, drink, menu) or of a nutrition label / back of a package.
+${hint? `The user says: "${hint}"` : 'The user added no note.'}
+Answer with ONLY one JSON object, no other text, no code fence:
+- Food: {"type":"meal","title":"short name of the meal","items":[{"name":"...","g":grams eaten,"kcal":0,"p":protein g,"c":carbs g,"f":fat g}],"confidence":"low|medium|high","note":"one short sentence: what you assumed (portion, oil, sauce)"}
+  Estimate realistic portions from the plate, cutlery and packaging. One item per component (e.g. rice, chicken, sauce). If the user gave an amount, use it.
+- Nutrition label: {"type":"label","name":"product name if visible","unit":"g" or "ml","per100":{"kcal":0,"p":0,"c":0,"f":0},"serving":grams of one serving or of the package if shown, else null,"note":"short"}
+  Use the per 100 g / 100 ml column; if only per serving is shown, convert it to per 100. kcal, not kJ.
+- Neither: {"type":"none","note":"what you see"}
+Numbers without units. Use the user's language for names.`;
+}
+async function scanStart(file){
+  if(!wOn()){ toast('Set the server address and key first (Settings → Home-screen buttons)'); return; }
+  let big, thumb;
+  try{ big=await shrink(file, 1280, 0.82); thumb=await shrink(file, 360, 0.6); }catch(e){ toast(e.message); return; }
+  const id=uid(), name=`${iso()}_${id}.jpg`, hint=scanHint.trim();
+  const sc={id, at:Date.now(), date:foodDay, meal:scanMeal, hint, thumb, photo:name, status:'pending'};
+  C.scans=[sc, ...(C.scans||[]).filter(x=>x.status!=='saved')].slice(0, 8); cSave();
+  scanHint=''; closeModal(); foodSub=null; if(VIEW!=='food') VIEW='food'; render();
+  try{
+    const job={id, kind:'scan', prompt:scanPrompt(name, hint), model:SCAN_MODEL, effort:'medium', images:{[name]:big.split(',')[1]}};
+    const r=await (await wApi('/coach/send', {job})).json();
+    if(!r.ok) throw new Error(r.error==='offline'? 'Your PC is offline. Start the coach bridge on the PC.' : r.error||'failed');
+    jobPoll(id, j=>scanUpdate(id, j));
+  }catch(e){ scanUpdate(id, {done:true, error:e.message}); }
+}
+function scanParse(text){
+  const m=String(text||'').match(/\{[\s\S]*\}/); if(!m) return null;
+  try{ const r=JSON.parse(m[0]); return r && typeof r==='object'? r : null; }catch(e){ return null; }
+}
+function scanUpdate(id, j){
+  const sc=(C.scans||[]).find(x=>x.id===id); if(!sc || !j.done) return;
+  if(j.error || j.stopped){ sc.status='error'; sc.error=j.error||'Stopped'; }
+  else { const r=scanParse(j.text);
+    if(r && (r.type==='meal' && (r.items||[]).length || r.type==='label' && r.per100)){ sc.status='ready'; sc.result=r; }
+    else { sc.status='error'; sc.error = r && r.type==='none'? `No food found: ${r.note||''}` : 'Could not read the answer. Update the coach bridge on your PC (git pull) if this keeps happening.'; } }
+  cSave();
+  if(VIEW!=='food'){ if(sc.status==='ready') toast('Food scan ready – check it in the Food tab'); return; }
+  if(sc.status==='ready' && !$('#modal').innerHTML) scanOpen(id); else if(!$('#modal').innerHTML) render();
+}
+function scanOpen(id){
+  const sc=(C.scans||[]).find(x=>x.id===id); if(!sc || !sc.result) return;
+  const r=sc.result, base={date:sc.date||foodDay, meal:sc.meal||foodMealNow(), scanId:sc.id, photo:sc.photo, thumb:sc.thumb, note:r.note||'', confidence:r.confidence};
+  if(r.type==='label'){
+    const it={name:r.name||'Product', g:num(r.serving)||100, unit:r.unit==='ml'?'ml':'g', per100:{kcal:num(r.per100.kcal), p:num(r.per100.p), c:num(r.per100.c), f:num(r.per100.f)}};
+    frCalc(it); frOpen({...base, src:'label', items:[it], note:(r.note? r.note.replace(/\.$/,'')+'. ' : '')+'Enter how much you ate'});
+  } else frOpen({...base, src:'scan', items:r.items.map(i=>({name:String(i.name||''), g:r0(i.g)||'', kcal:r0(i.kcal), p:r1(i.p), c:r1(i.c), f:r1(i.f)}))});
+}
+function scanResume(){ (C.scans||[]).forEach(x=>{ if(x.status==='pending') jobPoll(x.id, j=>scanUpdate(x.id, j)); }); }
+
 /* ================= shell ================= */
 let VIEW = S.active ? 'workout' : 'today';
 let statsRange = 'all', statsEx = null, histFilter='all', calMonth = iso().slice(0,7);
@@ -863,6 +1200,7 @@ const ICONS = {
   workout:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg>',
   history:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   stats:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  food:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3v8M4 3v5a3 3 0 0 0 6 0V3M7 11v10M17 21V3c-2.2 1-3.5 3.6-3.5 7 0 2 1 3 3.5 3"/></svg>',
   coach:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
   settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>',
 };
@@ -871,7 +1209,7 @@ function renderTabs(){
   const off = !S.profile.onboarded || !!S.active;
   document.body.classList.toggle('notabs', off);
   if(off){ $('#tabs').innerHTML=''; return; }
-  const tabs = [['today','Today'],...(S.active?[['workout','Workout']]:[]),['history','History'],['stats','Stats'],['coach','Coach'],['settings','Settings']];
+  const tabs = [['today','Today'],...(S.active?[['workout','Workout']]:[]),['history','History'],['stats','Stats'],['food','Food'],['coach','Coach'],['settings','Settings']];
   $('#tabs').innerHTML = tabs.map(([k,l])=>`<button data-act="tab" data-v="${k}" class="${VIEW===k?'on':''}">${ICONS[k]}${l}</button>`).join('');
 }
 function render(){
@@ -879,7 +1217,7 @@ function render(){
   else if(VIEW==='workout') VIEW='today';
   applyTheme(); renderTabs(); wakeSync();
   if(!S.profile.onboarded){ $('#app').innerHTML = viewOnboarding(); renderTimer(); return; }
-  $('#app').innerHTML = updateBanner() + ({today:viewToday, workout:viewWorkout, history:viewHistory, stats:viewStats, coach:viewCoach, settings:viewSettings}[VIEW]||viewToday)();
+  $('#app').innerHTML = updateBanner() + ({today:viewToday, workout:viewWorkout, history:viewHistory, stats:viewStats, coach:viewCoach, food:viewFood, settings:viewSettings}[VIEW]||viewToday)();
   if (VIEW==='stats') mountCharts();
   renderTimer(); tick(); growAll($('#app'));
   if (VIEW==='workout') afterWorkoutRender();
@@ -2272,6 +2610,13 @@ const MANUAL = [
     {id:'inrow', title:'Too many days in a row', where:'Move sheet · Today calendar · Settings → Max training days in a row', text:'The limit comes from your week (e.g. Mo-Tu-We + Fr-Sa = 3) or can be set by hand. Moves that exceed it show ⚠ and "Move anyway"; Today warns about upcoming runs that are too long. It never blocks you.'},
     {id:'other', title:'Doing another workout than planned', where:'Start workout → dropdown', text:'Just pick it. The plan for the next days adjusts automatically.'},
   ]},
+  {id:'food', title:'🍽 Food', items:[
+    {id:'foodday', title:'Calories & macros', where:'Food tab', text:'The ring shows the calories left for the day, the bars carbs, protein and fat against your targets. ‹ › switches days, the 7-day chart at the bottom too. Tap an item to edit or delete it.'},
+    {id:'foodgoal', title:'Goal wizard', where:'Food → 🎯 Goal', text:'Build muscle, recomp, maintain or lose fat. From sex, age, height, weight (your last bodyweight) and activity it works out calories (Mifflin-St Jeor), protein and fat per kg; carbs fill the rest. Change any number. "Follow my training": training days a bit more, rest days and skipped workouts a bit less (carbs), so the week still averages the target.'},
+    {id:'foodscan', title:'Scan a photo or a label', where:'Food → 📷 Scan food or label · ＋ on a meal', text:'Take or choose a photo (also screenshots) of your plate or of the nutrition label on the back. It goes to your coach on the PC (needs the coach bridge running), which estimates every item or reads the label. A form shows the result: check grams and numbers, then save. For a label you enter how much you ate; the numbers follow the grams. You can leave the app while it works.'},
+    {id:'foodadd', title:'Add by hand & recent foods', where:'Food → ＋ Add', text:'Enter name, grams, kcal and macros, or tap a recent food to add it again. Changing the grams scales the numbers.'},
+    {id:'foodcoach', title:'Nutrition coach', where:'Food → 🧑‍🍳 Nutrition coach', text:'Quick questions like "What’s the best way to fill my macros today?" or your own. Every message carries today’s target, what you ate and what is left; the coach also sees your whole food diary and training log. These chats also show in the Coach tab.'},
+  ]},
   {id:'wo', title:'🏋️ Workout', items:[
     {id:'startwo', title:'Start a workout', where:'Today → Start workout', text:'Choose what you train (planned one is preselected) and when you started (now or X min ago).'},
     {id:'wizard', title:'One exercise per screen', where:'Workout tab', text:'First a short check-in (energy, motivation, soreness of the muscles this workout uses, sleep), then "Start workout" starts the clock and the warm-up, then always exactly one exercise on the screen. To look at the previous or next exercise, scroll past the top or bottom edge twice: the first pull arms the arrow ("Pull again for …"), the second one switches. "Previous" only appears while you pull down at the top. ‹ top left goes back in one tap. "Back to current" returns to where you are. The screen stays on during a workout (Settings → General).'},
@@ -2360,15 +2705,42 @@ document.addEventListener('click', ev=>{
   const a=t.dataset.act, v=t.dataset.v, W=S.active;
   if(a==='modalBg'){ if(ev.target===t) closeModal(); return; }
   switch(a){
-    case 'tab': if(v==='coach') coachStatus(); go(v); break;
+    case 'tab': if(v==='coach' || v==='food') coachStatus(); if(v==='food'){ foodSub=null; foodDay=iso(); } go(v); break;
     // coach
+    // food
+    case 'foodDay': foodDay = v==='0'? iso() : addDays(foodDay, +v); render(); break;
+    case 'foodPick': foodDay=v; render(); window.scrollTo(0,0); break;
+    case 'foodGoal': foodWizOpen(); break;
+    case 'fwSet': fwiz[t.dataset.k] = t.dataset.k==='act'? +v : v; openModal(foodWizHtml()); break;
+    case 'fwNext': foodWizNext(); break;
+    case 'fwBack': fwiz.step--; openModal(foodWizHtml()); break;
+    case 'fwReset': Object.assign(fwiz, foodCalc(fwiz)); openModal(foodWizHtml()); break;
+    case 'fwRestart': fwiz.step=0; openModal(foodWizHtml()); break;
+    case 'foodAdd': openModal(foodAddSheet(v)); break;
+    case 'foodMeal': scanHint=($('#scanHint')||{}).value||scanHint; scanMeal=v; openModal(foodAddSheet(v)); break;
+    case 'foodManual': frOpen({meal:scanMeal, items:[{name:'', g:'', kcal:'', p:'', c:'', f:''}]}); break;
+    case 'foodRecent': { const [,e]=foodFind(v); if(e) frOpen({meal:scanMeal, src:'recent', items:[frItem(e)]}); break; }
+    case 'foodEdit': { const [d,e]=foodFind(v); if(e) frOpen({date:d, meal:e.meal, editId:e.id, src:e.src, photo:e.photo, items:[frItem(e)]}); break; }
+    case 'frAddItem': fr.items.push({name:'', g:'', kcal:'', p:'', c:'', f:''}); openModal(frHtml()); break;
+    case 'frDel': fr.items.splice(+v, 1); openModal(frHtml()); break;
+    case 'frSave': frSave(); break;
+    case 'frRemove': if(confirm('Delete this entry?')){ const [d]=foodFind(fr.editId); if(d) S.food.log[d]=foodEntries(d).filter(x=>x.id!==fr.editId); save(); fr=null; closeModal(); render(); } break;
+    case 'scanPick': { scanHint=($('#scanHint')||{}).value||''; let i=$('#foodPhoto');
+      if(!i){ document.body.insertAdjacentHTML('beforeend','<input type="file" id="foodPhoto" accept="image/*" style="display:none">'); i=$('#foodPhoto'); }
+      i.click(); break; }
+    case 'scanOpen': scanOpen(v); break;
+    case 'scanDrop': { const sc=(C.scans||[]).find(x=>x.id===v); if(sc){ sc.status='gone'; cSave(); render(); } break; }
+    case 'foodAsk': if(!(foodSub==='coach' && cChat(coachChat))) coachChat='new'; coachDraft=''; foodSub='coach'; coachSend(v); break;
+    case 'foodCoachNew': coachChat='new'; coachDraft=''; foodSub='coach'; render(); setTimeout(()=>{ const b=$('#coachIn'); if(b) b.focus(); }, 50); break;
+    case 'foodChat': coachChat=v; coachDraft=''; foodSub='coach'; render(); coachScroll(); break;
+    case 'foodBack': foodSub=null; coachChat=null; go('food'); break;
     case 'coachNew': coachChat='new'; coachDraft=''; go('coach'); setTimeout(()=>{ const b=$('#coachIn'); if(b) b.focus(); }, 50); break;
     case 'coachOpen': coachChat=v; coachDraft=''; render(); coachScroll(); break;
     case 'coachBack': coachChat=null; go('coach'); break;
     case 'coachSend': coachSend(); break;
     case 'coachStop': coachStop(); break;
     case 'coachRefresh': coachStat=null; render(); break;
-    case 'coachDel': if(confirm('Delete this chat on the phone? (The session stays on your PC.)')){ C.chats=C.chats.filter(c=>c.id!==coachChat); cSave(); coachChat=null; go('coach'); } break;
+    case 'coachDel': if(confirm('Delete this chat on the phone? (The session stays on your PC.)')){ C.chats=C.chats.filter(c=>c.id!==coachChat); cSave(); coachChat=null; if(VIEW==='food'){ foodSub=null; go('food'); } else go('coach'); } break;
     // welcome wizard
     case 'obNext': obNext(); break;
     case 'obBack': S.profile.obStep=Math.max(0,(S.profile.obStep||0)-1); save(false); render(); break;
@@ -2563,6 +2935,9 @@ document.addEventListener('input', ev=>{
   else if(t.dataset.post && W){ W.post=W.post||{}; W.post[t.dataset.post]=t.value; save(); }
   else if(t.hasAttribute('data-notes') && W){ W.notes=t.value; save(); }
   else if(t.id==='coachIn'){ coachDraft=t.value; }
+  else if(t.dataset.fr && fr){ frInput(t); }
+  else if(t.dataset.fw && fwiz){ foodWizInput(t); }
+  else if(t.id==='scanHint'){ scanHint=t.value; }
   else if(t.dataset.prof){ S.profile[t.dataset.prof]=t.value; save(); }
   else if(t.dataset.set){ const k=t.dataset.set; S.settings[k] = k==='step'? (num(t.value)||0.25) : k==='progStep'? (num(t.value)||1) : t.value; save(false); }
 });
@@ -2571,6 +2946,9 @@ document.addEventListener('change', ev=>{
   if(t.dataset.te!=null && tplEd){ tplEdInput(t); if(t.tagName==='SELECT') render(); return; }
   if(t.id==='exSel'){ statsEx=t.value; render(); }
   if(t.dataset.coach){ C[t.dataset.coach]=t.value; cSave(); }
+  if(t.dataset.fr && fr && (t.dataset.fr==='meal' || t.dataset.fr==='date')) frInput(t);
+  if(t.dataset.fw==='cycle' && fwiz) foodWizInput(t);
+  if(t.id==='foodPhoto' && t.files[0]){ const f=t.files[0]; t.value=''; scanStart(f); }
   if(t.dataset.rot!=null){ S.settings.rotation[+t.dataset.rot]=t.value; S.settings.nextOverride=null; save(); render(); }
   if((t.id==='importFile' || t.id==='verifyFile') && t.files[0]){
     const r=new FileReader();
