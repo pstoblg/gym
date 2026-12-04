@@ -118,6 +118,7 @@ nav.tabs svg{width:24px;height:24px}
 .steps i.done{background:var(--good)} .steps i.cur{background:var(--accent)} .steps i.skip{background:var(--bad);opacity:.5}
 .exname{font-size:26px;font-weight:800;letter-spacing:-.02em;line-height:1.15;text-wrap:balance}
 .clock{font-size:15px;font-variant-numeric:tabular-nums;font-weight:600}
+.avgt{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 
 /* sheets, lists, toasts */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;display:flex;align-items:flex-end;justify-content:center}
