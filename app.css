@@ -365,3 +365,5 @@ body.notabs .dockbar{padding-bottom:max(8px, calc(env(safe-area-inset-bottom) - 
 .fwk.on{color:var(--accent);font-weight:700}
 .fpct{margin-top:10px;padding:10px 12px;background:var(--card2);border-radius:12px}
 .fpct input[type=range]{padding:0;border:0;background:transparent;box-shadow:none;height:32px;accent-color:var(--accent);margin:2px 0}
+.fbtns>button{flex:1;padding:14px 6px;font-size:15px}
+.rem{font-size:26px;width:34px;text-align:center;flex:none}
