@@ -363,3 +363,5 @@ body.notabs .dockbar{padding-bottom:max(8px, calc(env(safe-area-inset-bottom) - 
 .fwk .b i{position:absolute;left:0;right:0;bottom:0;background:var(--accent);border-radius:8px 8px 0 0}.fwk .b i.over{background:var(--bad)}
 .fwk .b s{position:absolute;left:0;right:0;border-top:1.5px dashed var(--muted);opacity:.7}
 .fwk.on{color:var(--accent);font-weight:700}
+.fpct{margin-top:10px;padding:10px 12px;background:var(--card2);border-radius:12px}
+.fpct input[type=range]{padding:0;border:0;background:transparent;box-shadow:none;height:32px;accent-color:var(--accent);margin:2px 0}
