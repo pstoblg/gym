@@ -368,3 +368,6 @@ body.notabs .dockbar{padding-bottom:max(8px, calc(env(safe-area-inset-bottom) - 
 .fpct input[type=range]{padding:0;border:0;background:transparent;box-shadow:none;height:32px;accent-color:var(--accent);margin:2px 0}
 .fbtns>button{flex:1;padding:14px 6px;font-size:15px}
 .rem{font-size:26px;width:34px;text-align:center;flex:none}
+/* half rep toggle under the steppers */
+.set .edit .half{grid-column:1/-1;min-height:0;padding:7px 0;font-size:14px;font-weight:700;border:1px dashed var(--line);background:transparent;color:var(--muted);border-radius:9px}
+.set .edit .half.on{border-style:solid;color:var(--accent);background:var(--accent-soft)}

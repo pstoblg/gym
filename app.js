@@ -739,8 +739,8 @@ function topVal(e){ const d=e.sets.filter(s=>s.done); if(!d.length) return 0; re
 function setLabel(e, s){
   if(e.kind==='time') return `${s.r}s`;
   if(e.kind==='dur') return `${s.r} min`;
-  if(e.kind==='reps') return `${s.r||'?'} reps`;
-  return `${isAssist(e)?'−':''}${fw(s.w)}×${s.r||'?'}`;
+  if(e.kind==='reps') return `${fmtR(s.r)||'?'} reps`;
+  return `${isAssist(e)?'−':''}${fw(s.w)}×${fmtR(s.r)||'?'}`;
 }
 function prevOccurrence(name, ses){ // last done exercise with that name before the given session (or overall)
   const list = doneSessions(); let idx = list.length;
@@ -2078,12 +2078,15 @@ function stepBar(){
   return `<div class="steps">${segs.join('')}</div>`;
 }
 function scaleHtml(act, key, val, labels){ return `<div class="scale">${[1,2,3,4,5].map(n=>`<button class="chip ${val===n?'on':''}" data-act="${act}" data-k="${key}" data-v="${n}">${labels?labels[n-1]:n}</button>`).join('')}</div>`; }
+// reps can be half (a cheated / partial last rep): 8.5 shows as 8½
+function fmtR(r){ const t=String(r??''); return /^\d+[.,]5$/.test(t)? t.replace(/[.,]5$/,'½') : t; }
+function halfOk(e){ return ['w','bw','reps'].includes(e.kind); }
 const repUnit = e => e.kind==='time'?'sec':e.kind==='dur'?'min':'reps';
-const setVal = (e, x) => `${hasWeight(e)?`${isAssist(e)?'−':''}${fw(x.w)} <small>kg${isAssist(e)?' support':''} ×</small> `:''}${esc(x.r)} <small>${repUnit(e)}</small>`;
+const setVal = (e, x) => `${hasWeight(e)?`${isAssist(e)?'−':''}${fw(x.w)} <small>kg${isAssist(e)?' support':''} ×</small> `:''}${esc(fmtR(x.r))} <small>${repUnit(e)}</small>`;
 function setEditor(e, x, si){
   const st=S.settings.step||0.25;
-  return `<div class="edit">${hasWeight(e)?`<div class="stp2"><button data-act="stepW" data-s="${si}" data-v="-1" aria-label="Less weight">−</button><label><input inputmode="decimal" data-in="w" data-s="${si}" value="${esc(fw(x.w))}"><small>kg${isAssist(e)?' support':''} ±${fw(st)}</small></label><button data-act="stepW" data-s="${si}" data-v="1" aria-label="More weight">+</button></div>`:''}
-    <div class="stp2"><button data-act="stepR" data-s="${si}" data-v="-1" aria-label="Less">−</button><label><input inputmode="numeric" data-in="r" data-s="${si}" value="${esc(x.r)}"><small>${repUnit(e)}</small></label><button data-act="stepR" data-s="${si}" data-v="1" aria-label="More">+</button></div></div>`;
+  return `<div class="edit" style="grid-template-columns:${hasWeight(e)?'1fr 1fr':'1fr'}">${hasWeight(e)?`<div class="stp2"><button data-act="stepW" data-s="${si}" data-v="-1" aria-label="Less weight">−</button><label><input inputmode="decimal" data-in="w" data-s="${si}" value="${esc(fw(x.w))}"><small>kg${isAssist(e)?' support':''} ±${fw(st)}</small></label><button data-act="stepW" data-s="${si}" data-v="1" aria-label="More weight">+</button></div>`:''}
+    <div class="stp2"><button data-act="stepR" data-s="${si}" data-v="-1" aria-label="Less">−</button><label><input inputmode="${halfOk(e)?'decimal':'numeric'}" data-in="r" data-s="${si}" value="${esc(x.r)}"><small>${repUnit(e)}</small></label><button data-act="stepR" data-s="${si}" data-v="1" aria-label="More">+</button></div>${halfOk(e)? `<button class="half${num(x.r)%1? ' on':''}" data-act="halfR" data-s="${si}" aria-label="Half rep">${num(x.r)%1? '−½' : '+½'}</button>` : ''}</div>`;
 }
 // seconds per rep of a finished set, e.g. "4s/rep" (rep-based exercises only)
 function perRep(e, x){ const r=num(x.r); if(!['w','bw','reps'].includes(e.kind) || !(r>0) || !x.start || !x.end) return ''; return `<span class="prep">${x.est?'~':''}${Math.max(1,Math.round((x.end-x.start)/1000/r))}s/rep</span>`; }
@@ -3157,6 +3160,7 @@ const MANUAL = [
     {id:'gear', title:'⚙ Change an exercise / the template', where:'Workout → ⚙ next to the exercise name', text:'Name, info under the name (several lines possible), warm-up sets, working sets, target and rest. "This workout only" or "Also update template": today\'s workout uses the change right away, and all template changes of one workout become ONE new version when the workout ends. "Remove from template" works the same way. Write "single handedly" into the name for one-arm or one-leg exercises.'},
     {id:'mas', title:'Move · Add · Skip', where:'Workout → ⇅ next to the name · ＋ top right · Skip in the bottom bar', text:'Move: machine taken? Pick another exercise to do next (or right away if you haven\'t started). Add: a new exercise after the current one, for today only or also in the template. Skip: only until the first set has started, then the bar shows just Move on (done sets count).'},
     {id:'earlier', title:'Warm-up finished earlier…', where:'Workout → warm-up', text:'Forgot to tap "Warm-up done"? Pick how many minutes ago. Stretching has the same option.'},
+    {id:'half', title:'Half reps', where:'Workout → tap a set → +½', text:'Got the last rep only halfway, or cheated it? Tap +½ under the steppers: the set is logged as e.g. 8½ reps (tap −½ to take it back). It only changes that one set. A half rep doesn\'t count as reaching the top of the rep range for the “Go heavier” hint. You can also type 8.5 straight into the reps field.'},
     {id:'eta', title:'End time & behind / ahead', where:'Workout → under the clock', text:'While you train, the line under the clock shows when you will be done (end ~18:42) and how far behind or ahead you are compared with the average of your last workouts of that template. It updates every second: each set counts with its rest, so a long rest or a slow set shows up right away. Without earlier workouts it uses your own pace so far.'},
     {id:'backto', title:'Back to an exercise', where:'Workout → bottom bar · stretching question', text:'Pressed Move on or Skip by mistake? "↶ Back to …" undoes it and puts you back into that exercise with its sets as they were. It works while moving to the next machine, after "I\'m at the machine" until you start a set there, and on the stretching question.'},
     {id:'endearly', title:'End workout early', where:'Workout → bottom of the exercise', text:'Ends the workout (with "finished X min ago"). The exercise you are at counts with its ticked sets, the remaining ones are marked as skipped.'},
@@ -3336,6 +3340,9 @@ document.addEventListener('click', ev=>{
     // workout wizard
     case 'pre': W.pre=W.pre||{}; W.pre[t.dataset.k]=+v; save(); t.parentElement.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',c===t)); break;
     case 'post': W.post=W.post||{}; W.post[t.dataset.k]=+v; save(); t.parentElement.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',c===t)); break;
+    case 'halfR': { // a half rep (cheated / partial) on just this set
+      const e=viewEx(), si=+t.dataset.s, x=e.sets[si], r=num(x.r);
+      x.r=String(r%1? Math.floor(r) : r+0.5); woFocus=si; save(); render(); break; }
     case 'stepW': case 'stepR': {
       const e=viewEx(), si=+t.dataset.s, s=e.sets[si], k = a==='stepW'?'w':'r';
       const old = num(s[k]); const nv = Math.max(0, Math.round((old + (+v)*(k==='w'?(S.settings.step||0.25):1))*100)/100);
