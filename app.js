@@ -1102,6 +1102,7 @@ const restAfter = (e, x) => x && x.warm? (S.settings.warmRest ?? 60) : (e.rest||
 function stopRunning(e, ts){ e.sets.forEach(x=>{ if(setState(x)==='run'){ x.end=Math.max(x.start+1000, ts); x.done=true; } }); }
 function leaveExercise(ts, skipped){
   const a=A(), e=curEx(); if(!e) return;
+  e.undo={sets:JSON.parse(JSON.stringify(e.sets)), skipped:!!e.skipped}; // for "Back to …" (resumeEx)
   stopRunning(e, ts);
   if(skipped) e.skipped=true;
   else if(!e.sets.some(x=>x.start||x.end)){ // nothing pressed at all: every set counts, arrival → leaving split evenly
@@ -1139,6 +1140,27 @@ function warmupDone(ts){
   if(!a.exercises.length){ a.end=ts; a.stage='stretch'; }
   else a.moving=ts;
   save(); closeModal(); woScroll='top'; render();
+}
+// Undo Move on / Skip: go back into the exercise you left last (also from the stretching question,
+// or right after "I'm at the machine" on the next one as long as no set there has started)
+function lastLeft(){ const a=A(); let b=-1; a.exercises.forEach((e,i)=>{ if(e.left && (b<0 || e.left>=a.exercises[b].left)) b=i; }); return b; }
+function canResume(){
+  const a=A(); if(!a || !(a.stage==='steps' || a.stage==='stretch')) return false;
+  const li=lastLeft(); if(li<0) return false;
+  if(a.stage==='stretch' || a.moving) return true;
+  const e=curEx(); return !!e && a.idx!==li && (e.arrived||0)>=a.exercises[li].left && !e.sets.some(x=>x.start||x.end);
+}
+function resumeEx(){
+  const a=A(); if(!canResume()) return;
+  const li=lastLeft(), e=a.exercises[li];
+  if(a.stage==='stretch'){ a.stage='steps'; a.end=null; }
+  else if(!a.moving){ const c=curEx(); c.arrived=null; } // walked to the next one already: it is "up next" again
+  if(e.undo){ e.sets=e.undo.sets; e.skipped=e.undo.skipped; }
+  else { // left before this version: drop the sets that were filled in automatically
+    e.skipped=false; if(e.sets.every(x=>x.est)) e.sets.forEach(x=>Object.assign(x, {start:null, end:null, est:false, pressed:false, done:false}));
+  }
+  delete e.undo; e.left=null; a.moving=null; a.idx=li; a.view=li; woFocus=null;
+  save(); closeModal(); woScroll='top'; woAnim='up'; window.scrollTo(0,0); render(); toast(`Back to ${e.name}`);
 }
 function arrive(){
   const a=A(), n=nextExIdx();
@@ -1370,7 +1392,8 @@ function viewWorkout(){
   if(a.stage==='stretch') return head + `
     <div class="eyebrow">Workout ended ${fmtTime(a.end)} · ${fmtDur(a.end-a.start)}</div>
     <div class="exname" style="margin:2px 0 14px">Will you stretch?</div>
-    <div class="grid2"><button class="huge yes" data-act="stretchYes">Yes</button><button class="huge no" data-act="stretchNo">No</button></div>`;
+    <div class="grid2"><button class="huge yes" data-act="stretchYes">Yes</button><button class="huge no" data-act="stretchNo">No</button></div>
+    ${canResume()? `<div style="margin-top:14px;text-align:center"><button class="link" data-act="resumeEx">↶ Back to ${esc(a.exercises[lastLeft()].name)}</button></div>` : ''}`;
   if(a.stage==='stretching' && !a.stretch.start) return head + `
     <div class="eyebrow">Workout ended ${fmtTime(a.end)} · ${fmtDur(a.end-a.start)}</div><div class="exname" style="margin:2px 0 12px">Moving to stretch</div>
     <ol class="tl"><li class="mv"><div class="move"><div class="small">On the way to stretch</div><div class="t" data-up="${a.stretch.moving}">${fmtClock(Date.now()-a.stretch.moving)}</div></div></li></ol>
@@ -1433,6 +1456,8 @@ function renderTimer(){
     // Skip only until the first set has started; after that it's "Move on" (done sets count)
     const mv = `<button class="big" data-act="exMoveOn">Move on<span class="sub">${nx?'→ '+esc(nx.name):'Finish · stretching next'}</span></button>`;
     html = `${none? `<div class="dockrow"><button class="big danger" data-act="exSkipOpen">⤼ Skip</button>${mv}</div>` : mv}<div class="note">${none?'Nothing ticked: all sets count, time split evenly':'Sets you haven\'t done won\'t count'}</div>`; }
+  if(!warm && canResume() && (a.moving || a.view===a.idx)){ const le=a.exercises[lastLeft()];
+    html += `<div class="note"><button class="link" data-act="resumeEx">↶ Back to ${esc(le.name)}</button></div>`; }
   box.innerHTML = `<div class="dockbar"><div class="in">${html}</div></div>`;
 }
 let audioCtx = null;
@@ -1690,7 +1715,7 @@ function saveWorkout(){
   a.exercises.forEach(e=>{ if(!hasWeight(e)) return; const best=Math.max(0,...e.sets.filter(s=>s.done&&!s.warm).map(s=>e1rm(e,s,a.date))); const prev=bestE1RM(e.name); if(best>0 && prev>0 && best>prev) prs.push(e.name); });
   const ses = { id:a.id, date:a.date, type:a.type, boulder:a.boulder, status:'done', start:a.start, end:a.end, tplKey:a.key, tplV:a.tplV,
     warmup:a.warmup, exercises:a.exercises.map(e=>{ const done=e.sets.filter(s=>s.done);
-      return Object.assign({}, e, {sets:done.filter(s=>!s.warm), warm:done.filter(s=>s.warm), start:e.arrived, end:e.left, skipped:e.skipped||!done.length}); }),
+      return Object.assign({}, e, {undo:undefined, sets:done.filter(s=>!s.warm), warm:done.filter(s=>s.warm), start:e.arrived, end:e.left, skipped:e.skipped||!done.length}); }),
     pre:a.pre, post:a.post, notes:a.notes, stretch:a.stretch, context:a.context, health:a.health };
   S.sessions.push(ses); S.active=null;
   if(S.healthPending && S.healthPending.target==='active') S.healthPending=null;
@@ -2301,6 +2326,7 @@ const MANUAL = [
     {id:'gear', title:'⚙ Change an exercise / the template', where:'Workout → ⚙ next to the exercise name', text:'Name, info under the name (several lines possible), warm-up sets, working sets, target and rest. "This workout only" or "Also update template": today\'s workout uses the change right away, and all template changes of one workout become ONE new version when the workout ends. "Remove from template" works the same way. Write "single handedly" into the name for one-arm or one-leg exercises.'},
     {id:'mas', title:'Move · Add · Skip', where:'Workout → ⇅ next to the name · ＋ top right · Skip in the bottom bar', text:'Move: machine taken? Pick another exercise to do next (or right away if you haven\'t started). Add: a new exercise after the current one, for today only or also in the template. Skip: only until the first set has started, then the bar shows just Move on (done sets count).'},
     {id:'earlier', title:'Warm-up finished earlier…', where:'Workout → warm-up', text:'Forgot to tap "Warm-up done"? Pick how many minutes ago. Stretching has the same option.'},
+    {id:'backto', title:'Back to an exercise', where:'Workout → bottom bar · stretching question', text:'Pressed Move on or Skip by mistake? "↶ Back to …" undoes it and puts you back into that exercise with its sets as they were. It works while moving to the next machine, after "I\'m at the machine" until you start a set there, and on the stretching question.'},
     {id:'endearly', title:'End workout early', where:'Workout → bottom of the exercise', text:'Ends the workout (with "finished X min ago"). The exercise you are at counts with its ticked sets, the remaining ones are marked as skipped.'},
     {id:'stretch', title:'Stretching & time pressure', where:'After the last exercise', text:'The last set of the last exercise ends the workout (that is its end time) and the question comes right away. Yes: "Moving to stretch" until you tap Start stretching, then the stretching is timed. No: straight on. Then: time-limited or no plans after. Both are tracked in Stats.'},
     {id:'reload', title:'Nothing gets lost', where:'Settings → Workout in progress', text:'The workout is saved on the phone with every tap and only times are stored, so closing the app, a reload, an update or no signal continue exactly where you were. Every 15 min (changeable) a "Save" button offers an iCloud copy of the running workout.'},
@@ -2450,9 +2476,13 @@ document.addEventListener('click', ev=>{
       // adding a set to the exercise you just finished brings you back to it
       if(e===curEx() && W.moving && !e.skipped){ W.moving=null; e.left=null; }
       woFocus=e.sets.length-1; save(); render(); break; }
-    case 'setCheck': checkSet(+t.dataset.s); save(); render(); break;
+    case 'setCheck': { const e=viewEx(), x=e && e.sets[+t.dataset.s];
+      // undoing a set of an exercise you are not at (or already left) needs a confirm
+      if(x && x.end && (e!==curEx() || W.moving) && !confirm(`Undo this set of ${e.name}? It won't count anymore.`)) break;
+      checkSet(+t.dataset.s); save(); render(); break; }
     case 'warmupDone': warmupDone(Date.now()); break;
     case 'arrive': arrive(); break;
+    case 'resumeEx': resumeEx(); break;
     case 'exMoveOn': leaveExercise(Date.now(), false); save(); render(); break;
     case 'exPrev': exSwitch('up'); break;
     case 'exNext': exSwitch('down'); break;
