@@ -706,6 +706,29 @@ function avgWoTime(a){
     .map(s=>s.end-s.start).filter(d=> d>=5*60000 && d<=5*3600000).slice(-10);
   return L.length? { ms: L.reduce((x,y)=>x+y,0)/L.length, n: L.length } : null;
 }
+/* live ETA: how much of the workout is done (warm-up ≈ 5 min), each set weighted by its expected time (about 40 s + the rest after it,
+   the last set of an exercise + 90 s to move on). With an average: expected now = avg × done share → ahead/behind,
+   end = now + avg × share left. Without one: your own pace so far. */
+function woProgress(a){
+  let tot=300, done=a.warmup && a.warmup.end? 300 : 0; // warm-up ≈ 5 min
+  a.exercises.forEach(e=>{ if(e.skipped && !e.sets.some(x=>x.end)) return;
+    e.sets.forEach((x,i)=>{ if(e.left && !x.end) return; // left early: unticked sets won't happen
+      const w=40 + (i===e.sets.length-1? 90 : restAfter(e, x)); tot+=w;
+      if(x.end) done+=w; else if(x.start) done+=Math.min(40, (Date.now()-x.start)/1000); }); });
+  return tot? done/tot : 0;
+}
+let etaAvg=null; // cached per render (avgWoTime scans the history)
+function etaHtml(a){
+  if(!a || a.end || !inSteps()){ return etaAvg? ` · avg ${fmtDur(etaAvg.ms)}` : ''; }
+  const now=Date.now(), el=now-a.start, f=woProgress(a);
+  if(etaAvg){
+    const delta=el-etaAvg.ms*f, end=now+etaAvg.ms*(1-f), m=Math.round(delta/60000);
+    const tag = Math.abs(m)<1? '<span class="eta-ok">on time</span>' : m>0? `<span class="eta-late">${m}m behind</span>` : `<span class="eta-ok">${-m}m ahead</span>`;
+    return ` · end ~${fmtTime(end)} · ${tag}`;
+  }
+  if(f<0.1) return '';
+  return ` · end ~${fmtTime(now+el*(1-f)/f)}`;
+}
 function doneSessions(){ return sortSessions(S.sessions.filter(s=>s.status==='done')); }
 // "Other activity" entries (golf, swimming …) are logged like a workout but never count for the training plan
 const isGym = s => !s.activity;
@@ -2171,8 +2194,8 @@ function viewWorkout(){
   const left = inSteps()? `<button class="icon" data-act="exPrev" ${a.view===0?'disabled':''} aria-label="Previous exercise">‹</button>`
     : a.stage!=='checkin'? '<button class="icon" data-act="back" aria-label="Back">‹</button>' : '<span></span>';
   const right = inSteps()? '<button class="icon" data-act="exAddOpen" aria-label="Add exercise">＋</button>' : '<span></span>';
-  const avg = avgWoTime(a);
-  const head = `<div class="wohead">${left}<div class="mid"><b class="t-${a.type}">${esc(woLabel(a))}</b> · ${where}<br><span class="clock" id="elapsed">${fmtClock((a.end||Date.now())-a.start)}</span>${avg? `<span class="avgt" title="Average of your last ${avg.n} ${esc(woLabel(a))} workouts"> · avg ${fmtDur(avg.ms)} (est. ${fmtTime(a.start+avg.ms)})</span>`:''}</div>${right}</div>` + stepBar();
+  const avg = avgWoTime(a); etaAvg=avg;
+  const head = `<div class="wohead">${left}<div class="mid"><b class="t-${a.type}">${esc(woLabel(a))}</b> · ${where}<br><span class="clock" id="elapsed">${fmtClock((a.end||Date.now())-a.start)}</span><span class="avgt" id="woEta" title="${avg? `Compared with the average of your last ${avg.n} ${esc(woLabel(a))} workouts (${fmtDur(avg.ms)})` : 'From your pace so far'}">${etaHtml(a)}</span></div>${right}</div>` + stepBar();
   if(a.stage==='checkin'){
     const pre=a.pre||{}, mus=woMuscles(a);
     return head + `<div class="eyebrow">Before you start</div><div class="exname" style="margin:2px 0 12px">How do you feel?</div>
@@ -2267,6 +2290,7 @@ function beep(n=3){
 function tick(){
   const a=S.active; if(!a) return;
   document.querySelectorAll('[data-up]').forEach(el=>el.textContent=fmtClock(Date.now()-+el.dataset.up));
+  const eta=$('#woEta'); if(eta){ const h=etaHtml(a); if(eta.innerHTML!==h) eta.innerHTML=h; }
   document.querySelectorAll('[data-rest]').forEach(el=>{
     const len=+el.dataset.len*1000, gone=Date.now()-+el.dataset.rest, left=len-gone, over=left<=0;
     el.classList.toggle('over',over);
@@ -3133,6 +3157,7 @@ const MANUAL = [
     {id:'gear', title:'⚙ Change an exercise / the template', where:'Workout → ⚙ next to the exercise name', text:'Name, info under the name (several lines possible), warm-up sets, working sets, target and rest. "This workout only" or "Also update template": today\'s workout uses the change right away, and all template changes of one workout become ONE new version when the workout ends. "Remove from template" works the same way. Write "single handedly" into the name for one-arm or one-leg exercises.'},
     {id:'mas', title:'Move · Add · Skip', where:'Workout → ⇅ next to the name · ＋ top right · Skip in the bottom bar', text:'Move: machine taken? Pick another exercise to do next (or right away if you haven\'t started). Add: a new exercise after the current one, for today only or also in the template. Skip: only until the first set has started, then the bar shows just Move on (done sets count).'},
     {id:'earlier', title:'Warm-up finished earlier…', where:'Workout → warm-up', text:'Forgot to tap "Warm-up done"? Pick how many minutes ago. Stretching has the same option.'},
+    {id:'eta', title:'End time & behind / ahead', where:'Workout → under the clock', text:'While you train, the line under the clock shows when you will be done (end ~18:42) and how far behind or ahead you are compared with the average of your last workouts of that template. It updates every second: each set counts with its rest, so a long rest or a slow set shows up right away. Without earlier workouts it uses your own pace so far.'},
     {id:'backto', title:'Back to an exercise', where:'Workout → bottom bar · stretching question', text:'Pressed Move on or Skip by mistake? "↶ Back to …" undoes it and puts you back into that exercise with its sets as they were. It works while moving to the next machine, after "I\'m at the machine" until you start a set there, and on the stretching question.'},
     {id:'endearly', title:'End workout early', where:'Workout → bottom of the exercise', text:'Ends the workout (with "finished X min ago"). The exercise you are at counts with its ticked sets, the remaining ones are marked as skipped.'},
     {id:'stretch', title:'Stretching & time pressure', where:'After the last exercise', text:'The last set of the last exercise ends the workout (that is its end time) and the question comes right away. Yes: "Moving to stretch" until you tap Start stretching, then the stretching is timed. No: straight on. Then: time-limited or no plans after. Both are tracked in Stats.'},

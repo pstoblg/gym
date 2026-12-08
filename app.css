@@ -119,6 +119,7 @@ nav.tabs svg{width:24px;height:24px}
 .exname{font-size:26px;font-weight:800;letter-spacing:-.02em;line-height:1.15;text-wrap:balance}
 .clock{font-size:15px;font-variant-numeric:tabular-nums;font-weight:600}
 .avgt{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.avgt .eta-late{color:var(--bad);font-weight:600}.avgt .eta-ok{color:var(--good);font-weight:600}
 
 /* sheets, lists, toasts */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;display:flex;align-items:flex-end;justify-content:center}
