@@ -1265,22 +1265,37 @@ function restRow(e, a, b, live){
   return '';
 }
 function exSummary(e){ const w=e.sets.filter(x=>!x.warm), t=w[0]; return `${w.length} × ${esc(e.target)}${hasWeight(e)&&t?' · '+(isAssist(e)?fw(t.w)+' kg support':fw(t.w)+' kg'):''} · rest ${e.rest} s${e.replaces?` · instead of ${esc(e.replaces)}`:''}`; }
-// Progression: last time every working set reached the top of the rep range (e.g. 3 × 12 at 8-12) → suggest more weight.
+// Progression: every working set reached the top of the rep range (e.g. 3 × 12 at 8-12) in the last TWO workouts at that weight
+// → suggest more weight. One workout is enough if every set went at least 1 rep past the top (e.g. 3 × 13 at 8-12).
 const topReps = target => { const m=String(target||'').match(/\d+/g); return m? Math.max(...m.map(Number)) : 0; };
+function recentOccurrences(name, k){ // last k done exercises with that name, newest first
+  const list=doneSessions(), out=[];
+  for(let i=list.length-1;i>=0 && out.length<k;i--){ const e=(list[i].exercises||[]).find(x=>x.name===name && x.sets.some(s=>s.done)); if(e) out.push(e); }
+  return out;
+}
 function progressHint(e){
   if(!hasWeight(e)) return null;
-  const top=topReps(e.target), prev=prevOccurrence(e.name, null); if(!top || !prev) return null;
-  const ps=prev.sets.filter(s=>s.done && !s.warm), n=e.sets.filter(x=>!x.warm).length;
-  if(ps.length<Math.max(1,n) || !ps.every(s=>num(s.r)>=top)) return null;
-  const inv=isAssist(e), step=S.settings.progStep||1, work=e.sets.filter(x=>!x.warm);
-  if(inv){ // assisted: less support
-    const pw=Math.min(...ps.map(s=>num(s.w))); if(pw<=0) return null;
-    if(work.some(x=>x.end) || work.some(x=>num(x.w)<pw)) return null;
-    return {top, n:ps.length, pw, step, inv, to:Math.max(0, Math.round((pw-step)*100)/100)};
+  const top=topReps(e.target), [prev, prev2]=recentOccurrences(e.name, 2); if(!top || !prev) return null;
+  const n=e.sets.filter(x=>!x.warm).length, inv=isAssist(e);
+  const wk = o => o.sets.filter(s=>s.done && !s.warm);
+  const wOf = ps => inv? Math.min(...ps.map(s=>num(s.w))) : Math.max(...ps.map(s=>num(s.w)));
+  const hit = (ps, r) => ps.length>=Math.max(1,n) && ps.every(s=>num(s.r)>=r);
+  const ps=wk(prev); if(!hit(ps, top)) return null;
+  const pw=wOf(ps);
+  let why='plus'; // went past the top last time
+  if(!hit(ps, top+1)){ // only reached the top → needs a second workout at the top with the same (or heavier) weight
+    const ps2=prev2? wk(prev2) : []; if(!hit(ps2, top)) return null;
+    const pw2=wOf(ps2); if(inv? pw2>pw+0.001 : pw2<pw-0.001) return null;
+    why='twice';
   }
-  const pw=Math.max(...ps.map(s=>num(s.w)));
+  const step=S.settings.progStep||1, work=e.sets.filter(x=>!x.warm);
+  if(inv){ // assisted: less support
+    if(pw<=0) return null;
+    if(work.some(x=>x.end) || work.some(x=>num(x.w)<pw)) return null;
+    return {top, n:ps.length, pw, step, inv, why, to:Math.max(0, Math.round((pw-step)*100)/100)};
+  }
   if(work.some(x=>x.end) || work.some(x=>num(x.w)>pw)) return null; // already heavier, or sets already started
-  return {top, n:ps.length, pw, step, to:Math.round((pw+step)*100)/100};
+  return {top, n:ps.length, pw, step, why, to:Math.round((pw+step)*100)/100};
 }
 function exScreen(){
   const a=A(), i=a.view, e=a.exercises[i], n=a.exercises.length;
@@ -1295,7 +1310,7 @@ function exScreen(){
     <div class="small muted" style="margin-top:3px">${exSummary(e)}<br>Last time: ${esc(lastTxt)}</div></li>`);
   // also on the exercise you are walking to, so you can set the weight before you start
   const ph = (live && !a.moving) || (!past && a.moving && i===nIdx)? progressHint(e) : null;
-  if(ph) rows.push(`<li class="ev"><div class="prog"><span>⬆ Last time ${ph.n} × ${ph.top} (top of ${esc(e.target)}). ${ph.inv? `Less support: <b>${fw(ph.to)} kg</b>` : `Go heavier: <b>${fw(ph.to)} kg</b>`}</span><button class="small primary" data-act="progApply">${ph.inv?'−':'+'}${fw(ph.step)} kg</button></div></li>`);
+  if(ph) rows.push(`<li class="ev"><div class="prog"><span>⬆ ${ph.why==='twice'?`${ph.n} × ${ph.top} (top of ${esc(e.target)}) two workouts in a row.`:`Last time ${ph.n} × ${ph.top}+ (past the top of ${esc(e.target)}).`} ${ph.inv? `Less support: <b>${fw(ph.to)} kg</b>` : `Go heavier: <b>${fw(ph.to)} kg</b>`}</span><button class="small primary" data-act="progApply">${ph.inv?'−':'+'}${fw(ph.step)} kg</button></div></li>`);
   if(!live && !past && a.moving && i===nIdx) rows.push(`<li class="mv"><div class="move"><div class="small">On the way here</div><div class="t" data-up="${a.moving}">${fmtClock(Date.now()-a.moving)}</div></div></li>`);
   if(e.arrived){ const fs=e.sets.filter(x=>x.start).map(x=>x.start).sort((p,q)=>p-q)[0];
     rows.push(`<li class="ev">Arrived <b>${fmtTime(e.arrived)}</b> · setting up <b ${fs?'':`data-up="${e.arrived}"`}>${fmtClock((fs||Date.now())-e.arrived)}</b></li>`); }
@@ -2165,7 +2180,7 @@ function viewSettings(){
     ${st.wPush?'<button class="link" data-act="wPushTest">Send a test notification</button>':''}
   </div>
     <label class="f">Weight step for +/− buttons (kg)</label><input data-set="step" inputmode="decimal" value="${fw(st.step)}">
-    <label class="f">Weight increase when all sets hit the top of the rep range (kg)</label><input data-set="progStep" inputmode="decimal" value="${fw(st.progStep)}">
+    <label class="f">Weight increase when all sets hit the top of the rep range twice (or top +1 once) (kg)</label><input data-set="progStep" inputmode="decimal" value="${fw(st.progStep)}">
     <label class="f">Keep the screen on during a workout</label>
     <div class="chips"><button class="chip ${st.keepAwake?'on':''}" data-act="keepAwake" data-v="1">On</button><button class="chip ${!st.keepAwake?'on':''}" data-act="keepAwake" data-v="0">Off</button></div>
     <p class="small muted" style="margin:4px 0 0">So you don't have to unlock the phone between sets.</p>
@@ -2276,7 +2291,7 @@ const MANUAL = [
     {id:'startwo', title:'Start a workout', where:'Today → Start workout', text:'Choose what you train (planned one is preselected) and when you started (now or X min ago).'},
     {id:'wizard', title:'One exercise per screen', where:'Workout tab', text:'First a short check-in (energy, motivation, soreness of the muscles this workout uses, sleep), then "Start workout" starts the clock and the warm-up, then always exactly one exercise on the screen. To look at the previous or next exercise, scroll past the top or bottom edge twice: the first pull arms the arrow ("Pull again for …"), the second one switches. "Previous" only appears while you pull down at the top. ‹ top left goes back in one tap. "Back to current" returns to where you are. The screen stays on during a workout (Settings → General).'},
     {id:'sets', title:'Start and ✓ on each set', where:'Workout → exercise', text:'Tap ▶ Start when you begin a set and ✓ when it is done. ✓ without Start counts the set from the end of the rest countdown (shown with ~). Tap a set to change kg and reps; +/− also changes the following sets with the same value. Tap a green ✓ to undo it. A done set shows its time and seconds per rep (e.g. 4s/rep). "+ Add a set" works also after the exercise is finished: it brings you back to it.'},
-    {id:'prog', title:'Go heavier (progression hint)', where:'Workout → under the exercise name', text:'If last time every working set reached the top of the rep range (e.g. 3 × 12 at 8-12), a green hint suggests more weight. Tap it to put +1 kg (changeable in Settings → General) on all working sets.'},
+    {id:'prog', title:'Go heavier (progression hint)', where:'Workout → under the exercise name', text:'If every working set reached the top of the rep range (e.g. 3 × 12 at 8-12) in your last two workouts of that exercise at the same weight, a green hint suggests more weight. If every set went at least 1 rep past the top (e.g. 3 × 13 at 8-12) it shows after just one workout. Tap it to put +1 kg (changeable in Settings → General) on all working sets.'},
     {id:'assist', title:'Assisted (negative) exercises', where:'⚙ on the exercise · Settings → ✎ Edit · Add / Replace', text:'Tick “Assisted / negative” for machines where the weight helps you (assisted pull-ups, dips). The kg you enter is support and shows as −40 kg support. Less support = stronger: the progression hint suggests less support, and “vs. last time” shows ▲ when you used less. Volume and 1RM use your bodyweight minus the support, so log your bodyweight. The warm-up set gets more support (halfway to your bodyweight).'},
     {id:'warmset', title:'Warm-up sets', where:'Workout → above "Working sets"', text:'Every weight exercise starts with one warm-up set at 30–50 % of the working weight, rounded so you only stack big plates on top (100 kg → 50 kg, 22.5 kg → 10 kg). It follows the first working set when you change that weight. Change the number of warm-up sets with ⚙.'},
     {id:'warmup', title:'Warm-up & no tabs during a workout', where:'Workout → first screen', text:'The warm-up looks like an exercise: what to do is in the line under the title, ⚙ changes it for today or for the template. While a workout runs, the bottom tabs are hidden; they come back after saving or discarding the workout.'},
