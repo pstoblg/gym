@@ -11,6 +11,7 @@ Gym app (Coach tab) --HTTPS--> gym-widget worker (/coach/*) <--WebSocket-- bridg
 - With every message the app sends `training-log.md` (readable) and `gym-data.json` (raw, without the server key).
   The bridge writes them to `<dataDir>/training/`, the coach's working folder. They pass through the worker but are not stored there.
 - The coach may read and search that folder and the web, and write only `coach-notes.md` (its long-term memory: goals, injuries, agreements). No shell.
+- The Food tab uses the same bridge: its nutrition coach chats also get `nutrition-log.md` (food diary + goal), and a food photo or nutrition-label scan is saved to `<dataDir>/training/food/` and read by Claude Code (Read only, Sonnet), which answers with JSON the app shows as a form to check.
 - The PC has to be on with the bridge running. If it is offline, the app says so.
 
 ## Setup (once)
