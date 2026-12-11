@@ -28,7 +28,7 @@
   --rest:#d9a441; --rest-soft:#3a2f1a; --move:#a283ea; --move-soft:#2c2442; --good-soft:#173527;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;overflow-x:hidden}
+html,body{margin:0;overflow-wrap:break-word;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;overflow-x:hidden}
 body{padding:env(safe-area-inset-top) 0 calc(84px + env(safe-area-inset-bottom));min-height:100vh;overscroll-behavior-y:none}
 main{max-width:640px;margin:0 auto;padding:14px 16px 24px}
 h1{font-size:30px;font-weight:800;margin:14px 0 14px;letter-spacing:-.03em;line-height:1.1;text-wrap:balance}
@@ -144,7 +144,7 @@ nav.tabs svg{width:24px;height:24px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--ink2);margin-bottom:6px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 table.tbl{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
-table.tbl td,table.tbl th{padding:8px 4px;border-bottom:1px solid var(--line);text-align:left}
+table.tbl td,table.tbl th{padding:8px 4px;overflow-wrap:anywhere;border-bottom:1px solid var(--line);text-align:left}
 table.tbl tr:last-child td{border-bottom:0}
 table.tbl th{font-size:12px;color:var(--muted);font-weight:600}
 .hbar{height:10px;border-radius:0 4px 4px 0;background:var(--s2)}
@@ -331,3 +331,24 @@ body.notabs .dockbar{padding-bottom:max(8px, calc(env(safe-area-inset-bottom) - 
 .climit{margin:2px 0 6px}
 .cbar{height:6px;border-radius:3px;background:var(--card2);overflow:hidden;margin-top:3px}
 .cbar i{display:block;height:100%;border-radius:3px}
+
+/* stats: workout cards + per-exercise progress */
+.wkcard{display:grid;grid-template-columns:1fr auto auto;grid-template-areas:"t a c" "s s c";align-items:center;gap:2px 12px;width:100%;text-align:left;padding:14px 14px 14px 18px;margin-bottom:10px;border-radius:16px;position:relative;overflow:hidden;font-weight:400}
+.wkcard::before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;background:var(--c)}
+.wkcard .wkt{grid-area:t;font-size:22px;font-weight:800;letter-spacing:-.02em;color:var(--c);min-width:0}
+.wkcard .wkavg{grid-area:a;font-size:20px;font-weight:800;font-variant-numeric:tabular-nums;text-align:right;line-height:1.1}
+.wkcard .wkavg small{display:block;font-size:11px;font-weight:600;color:var(--muted)}
+.wkcard .wks{grid-area:s;font-size:13px;color:var(--ink2);min-width:0}
+.wkcard .chev{grid-area:c;font-size:22px;color:var(--muted)}
+.exstat .exn{font-size:17px;margin:0;min-width:0;overflow-wrap:anywhere}
+.pill.pr{background:var(--good-soft);color:var(--good);flex:none}
+.kpis{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:8px;margin-top:10px}
+.kpis>div{min-width:0}
+.kpis .k{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+.kpis .v{font-size:19px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.02em;line-height:1.2}
+.kpis .main .v{font-size:28px;color:var(--accent)}
+.kpis .v small{font-size:12px;font-weight:600;color:var(--muted)}
+.kpis .d{font-size:12px;font-weight:600}
+.grid3 .stat{padding:12px 8px}
+.grid3 .stat .v{font-size:clamp(18px,6.2vw,26px);white-space:nowrap}
+.grid3 .stat .l{font-size:11px}

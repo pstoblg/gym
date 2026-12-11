@@ -857,7 +857,7 @@ function skipStats(){
 
 /* ================= shell ================= */
 let VIEW = S.active ? 'workout' : 'today';
-let statsRange = 'all', statsEx = null, histFilter='all', calMonth = iso().slice(0,7);
+let statsRange = 'all', statsWk = null, histFilter='all', calMonth = iso().slice(0,7);
 const ICONS = {
   today:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   workout:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg>',
@@ -1904,20 +1904,67 @@ function movesCardHtml(from){
     <p class="small muted">Done ${done} · moved ${mv.length} · skipped ${skips}. A move keeps the routine; a skip doesn't.</p>`;
 }
 function rangeStart(){ if(statsRange==='all') return '0000'; return addDays(iso(), statsRange==='4w'?-28:-84); }
-function allExerciseNames(){ const set=new Set(); doneSessions().forEach(s=>(s.exercises||[]).forEach(e=>{ if(e.sets.some(x=>x.done)) set.add(e.name); })); return [...set].sort(); }
-function muscleProgress(from){
-  // per exercise: first vs. latest top value in range (or the last value before the range if only one entry)
-  const occ = {};
-  doneSessions().forEach(s=>(s.exercises||[]).forEach(e=>{ if(!e.sets.some(x=>x.done)) return; (occ[e.name]=occ[e.name]||[]).push({date:s.date, v:topVal(e), e}); }));
-  const rows=[];
-  Object.entries(occ).forEach(([name,list])=>{
-    const inR = list.filter(o=>o.date>=from); if(!inR.length) return;
-    const before = list.filter(o=>o.date<from);
-    const base = inR.length>1? inR[0] : before[before.length-1]; if(!base) return;
-    const last = inR[inR.length-1];
-    rows.push({name, muscle:last.e.muscle||defaultMuscle(name), from:base.v, to:last.v, d:last.v-base.v, unit:unitOf(last.e), inv:isAssist(last.e)});
-  });
-  return rows;
+// Stats per workout (Push, Legs …): a session belongs to the template it was started from
+const sesKey = s => s.tplKey || (s.boulder? 'PullBoulder' : s.type);
+const wkColor = k => `var(--${keyType(k).toLowerCase()})`;
+function wkSessions(from){ return doneSessions().filter(s=>isGym(s) && s.date>=from && (s.exercises||[]).some(e=>e.sets.some(x=>x.done))); }
+// One series per exercise over the given sessions (oldest first): est. 1RM and top weight per session
+function exSeries(key, list){
+  const map = new Map();
+  list.forEach(s=>(s.exercises||[]).forEach(e=>{
+    const d=e.sets.filter(x=>x.done && !x.warm); if(!d.length) return;
+    const one = hasWeight(e)? Math.max(0,...d.map(x=>e1rm(e,x,s.date))) : 0;
+    const top = topVal(Object.assign({}, e, {sets:d}));
+    if(!map.has(e.name)) map.set(e.name, {name:e.name, pts:[]});
+    const r=map.get(e.name); r.e=e; r.pts.push({date:s.date, one, top, sets:d.map(x=>setLabel(e,x)).join(', ')});
+  }));
+  const order=((S.templates[key]||{}).exercises||[]).map(x=>x.name);
+  const rank=n=>{ const i=order.indexOf(n); return i<0? 999 : i; };
+  return [...map.values()].map(r=>{
+    const e=r.e, rm = hasWeight(e) && r.pts.some(p=>p.one>0);
+    const first=r.pts[0], last=r.pts[r.pts.length-1], val=p=> rm? p.one : p.top;
+    const best = rm? bestE1RM(r.name) : 0;
+    return Object.assign(r, {rm, unit: rm? 'kg' : unitOf(e), inv: !rm && isAssist(e), cur:val(last), d: r.pts.length>1? val(last)-val(first) : null,
+      topD: r.pts.length>1? last.top-first.top : null, best, pr: rm && r.pts.length>1 && last.one>0 && last.one>=best-0.01 && last.one>first.one});
+  }).sort((x,y)=>rank(x.name)-rank(y.name));
+}
+const isUp = r => r.d!=null && (r.inv? r.d<0 : r.d>0);
+function wkSummaries(from){
+  const done=wkSessions(from);
+  return WORKOUTS.map(w=>{ const list=done.filter(s=>sesKey(s)===w.key); if(!list.length) return null;
+    const timed=list.filter(s=>s.start && s.end && s.end>s.start);
+    const ex=exSeries(w.key, list).filter(r=>r.pts.length>1);
+    return {key:w.key, list, n:list.length, avg: timed.length? timed.reduce((a,s)=>a+s.end-s.start,0)/timed.length : 0,
+      last:list[list.length-1].date, up:ex.filter(isUp).length, of:ex.length}; }).filter(Boolean);
+}
+const rmFmt = v => fw(Math.round(v*2)/2); // 1RM to the nearest 0.5 kg
+let wkSeries = [];
+function viewStatsWorkout(){
+  const from=rangeStart(), sum=wkSummaries(from).find(x=>x.key===statsWk);
+  const seg = [['4w','4 weeks'],['12w','12 weeks'],['all','All']].map(([k,l])=>`<button class="${statsRange===k?'on':''}" data-act="range" data-v="${k}">${l}</button>`).join('');
+  const head = `<button class="link" data-act="statsWk" data-v="" style="margin-top:8px">‹ All workouts</button>
+    <h1 style="color:${wkColor(statsWk)};margin-top:4px">${esc(keyLabel(statsWk))}</h1><div class="seg">${seg}</div>`;
+  if(!sum){ wkSeries=[]; return head+'<div class="empty">No finished workouts of this kind in this period.</div>'; }
+  wkSeries = exSeries(statsWk, sum.list);
+  const cards = wkSeries.map((r,i)=>{
+    const last=r.pts[r.pts.length-1];
+    const dl = r.d==null? '<span class="muted">first entry</span>' : deltaHtml(r.rm? Math.round(r.d*2)/2 : r.d, r.unit, r.inv);
+    const kpi2 = r.rm? `<div><div class="k">${isAssist(r.e)?'Support':'Top weight'}</div><div class="v">${isAssist(r.e)?'−':''}${fw(last.top)}<small> kg</small></div><div class="d">${r.topD==null?'':deltaHtml(r.topD,'kg',isAssist(r.e))}</div></div>
+      <div><div class="k">Best ever</div><div class="v">${rmFmt(r.best)}<small> kg</small></div><div class="d muted">${r.pts.length} session${r.pts.length>1?'s':''}</div></div>`
+      : `<div><div class="k">Sessions</div><div class="v">${r.pts.length}</div></div>`;
+    return `<div class="card exstat">
+      <div class="row between" style="align-items:flex-start"><h3 class="exn">${esc(r.name)}</h3>${r.pr?'<span class="pill pr">🏆 PR</span>':''}</div>
+      <div class="kpis"><div class="main"><div class="k">${r.rm?'Est. 1-rep max':r.e.kind==='time'?'Longest hold':r.e.kind==='dur'?'Longest':isAssist(r.e)?'Least support':'Best'}</div>
+        <div class="v">${r.rm? rmFmt(r.cur) : (r.inv?'−':'')+fw(r.cur)}<small> ${esc(r.unit)}</small></div><div class="d">${dl}</div></div>${kpi2}</div>
+      ${r.pts.length>1? `${r.rm && !isAssist(r.e)?`<div class="legend" style="margin-top:10px"><span><i style="background:var(--s1)"></i>Est. 1RM</span><span><i style="background:var(--s2)"></i>Top weight</span></div>`:''}<div class="chart" id="chWk${i}" style="margin-top:${r.rm&&!isAssist(r.e)?0:10}px"></div>`:''}
+      <p class="small muted" style="margin:6px 0 0">Last time · ${fmtDate(last.date)} · ${esc(last.sets)}</p></div>`;
+  }).join('');
+  return head + `<div class="grid3">
+      <div class="stat"><div class="v">${sum.avg?fmtDur(sum.avg):'—'}</div><div class="l">Avg time</div></div>
+      <div class="stat"><div class="v">${sum.n}</div><div class="l">Workouts</div></div>
+      <div class="stat"><div class="v">${sum.of?`${sum.up}/${sum.of}`:'—'}</div><div class="l">Exercises up</div></div></div>
+    <p class="small muted">Est. 1-rep max (Epley formula) from your best working set each session; change = first vs. latest in this period.</p>
+    ${cards || '<div class="empty">No exercises logged.</div>'}`;
 }
 function viewStats(){
   const from = rangeStart();
@@ -1928,11 +1975,11 @@ function viewStats(){
   const seg = [['4w','4 weeks'],['12w','12 weeks'],['all','All']].map(([k,l])=>`<button class="${statsRange===k?'on':''}" data-act="range" data-v="${k}">${l}</button>`).join('');
   const avg = arr => arr.length? arr.reduce((a,b)=>a+b,0)/arr.length : null;
 
-  const mp = muscleProgress(from);
-  const groups = MUSCLES.map(m=>({m, rows:mp.filter(r=>r.muscle===m)})).filter(g=>g.rows.length);
-  const mpHtml = groups.map(g=>{ const up=g.rows.filter(r=>r.inv? r.d<0 : r.d>0).length;
-    return `<div style="margin-top:10px"><div class="row between"><b>${esc(g.m)}</b><span class="small muted">${up}/${g.rows.length} improved</span></div>
-    <table class="tbl">${g.rows.map(r=>`<tr><td>${esc(r.name)}</td><td class="small muted" style="white-space:nowrap">${fw(r.from)} → ${fw(r.to)} ${r.unit}</td><td style="text-align:right;white-space:nowrap">${deltaHtml(r.d,r.unit,r.inv)}</td></tr>`).join('')}</table></div>`; }).join('');
+  if(statsWk) return viewStatsWorkout();
+  const wks = wkSummaries(from);
+  const wkHtml = wks.map(w=>`<button class="wkcard" data-act="statsWk" data-v="${w.key}" style="--c:${wkColor(w.key)}">
+      <span class="wkt">${esc(keyLabel(w.key))}</span><span class="wkavg">${w.avg?fmtDur(w.avg):'—'}<small>avg time</small></span>
+      <span class="wks">${w.n} workout${w.n>1?'s':''} · last ${fmtDate(w.last)}${w.of?` · <b>${w.up}/${w.of}</b> exercises up`:''}</span><span class="chev">›</span></button>`).join('');
 
   const byType = {}; TYPES.forEach(t=>{ const d=done.filter(s=>s.type===t && (s.exercises||[]).length); byType[t]={vol:avg(d.map(sessionVolume))||0, sets:avg(d.map(sessionSets))||0}; });
   let lostVol=0, lostSets=0, gainedMin=0; const worth=[];
@@ -1947,23 +1994,19 @@ function viewStats(){
   const stretchedIn = k => `${withStretch.filter(s=>s.context===k&&s.stretch.did).length}/${withStretch.filter(s=>s.context===k).length}`;
   const hs = done.filter(s=>s.health);
   const byEnergy = [1,2,3,4,5].map(n=>{ const d=done.filter(s=>s.pre?.energy===n && sessionVolume(s)>0); return {n, c:d.length, v:avg(d.map(sessionVolume))||0, f:avg(d.map(s=>s.post?.feeling||0))}; }).filter(x=>x.c);
-  const names = allExerciseNames(); if(!statsEx || !names.includes(statsEx)) statsEx = names[0]||null;
 
   return `<h1>Stats</h1>
-  <h2 id="month">Month overview</h2>${monthCalendarHtml()}
-  <h2 style="margin-top:18px">Progress & habits</h2><div class="seg">${seg}</div>
+  <div class="seg">${seg}</div>
+  <h2>Workouts</h2>
+  ${wkHtml || '<div class="card"><div class="empty">Finish a workout to see your progress.</div></div>'}
+  <h2 style="margin-top:18px">Habits</h2>
   <div class="grid2">
     <div class="stat"><div class="v">${done.length}</div><div class="l">Workouts done</div></div>
     <div class="stat"><div class="v" style="color:${skips.length?'var(--bad)':'inherit'}">${skips.length}</div><div class="l">Skips</div></div>
     <div class="stat"><div class="v">${adher}%</div><div class="l">Adherence</div></div>
     <div class="stat"><div class="v">${withStretch.length? Math.round(stretched.length/withStretch.length*100)+'%':'—'}</div><div class="l">Stretched after workout</div></div>
   </div>
-  <div class="card" style="margin-top:12px"><h2>Muscle progress</h2>
-    <p class="small muted" style="margin:0">Heaviest weight (or longest hold) per exercise: first vs. latest in this period.</p>
-    ${mpHtml || '<div class="empty">Train an exercise at least twice to see progress.</div>'}</div>
-  <div class="card"><h2>Exercise progress</h2>
-    ${names.length? `<select id="exSel">${names.map(n=>`<option ${n===statsEx?'selected':''}>${esc(n)}</option>`).join('')}</select>
-    <div class="chart" id="chEx" style="margin-top:10px"></div><p class="small muted" id="exNote"></p>`:'<div class="empty">Log a workout to see progress.</div>'}</div>
+  <h2 id="month" style="margin-top:18px">Month overview</h2>${monthCalendarHtml()}
   <div class="card"><h2>Done vs. skipped per week</h2>
     <div class="legend"><span><i style="background:var(--s1)"></i>Done</span><span><i style="background:var(--s2)"></i>Skipped</span></div>
     <div class="chart" id="chWeeks"></div></div>
@@ -2002,18 +2045,23 @@ function lineChart(el, pts, opt={}){
   if(!el) return;
   if(pts.length<1){ el.innerHTML='<div class="empty small">Not enough data yet.</div>'; return; }
   const W=340,H=170,L=34,R=10,T=10,B=22;
-  const ys=pts.map(p=>p.y); let lo=Math.min(...ys), hi=Math.max(...ys);
+  const ys=pts.map(p=>p.y).concat(opt.two? pts.map(p=>p.y2).filter(v=>v!=null) : []); let lo=Math.min(...ys), hi=Math.max(...ys);
   if(opt.zero) lo=0; if(opt.fixed){ lo=opt.fixed[0]; hi=opt.fixed[1]; }
   if(hi===lo){ hi+=1; lo=Math.max(0,lo-1); }
   const padv=(hi-lo)*0.1; if(!opt.fixed){ hi+=padv; if(!opt.zero) lo-=padv; }
-  const x=i=> L+(pts.length===1?(W-L-R)/2:i*(W-L-R)/(pts.length-1));
+  const t0=pts[0].t, t1=pts[pts.length-1].t, byTime = t0!=null && t1>t0; // x by date when points carry t
+  const x=i=> L+(pts.length===1?(W-L-R)/2: byTime? (pts[i].t-t0)/(t1-t0)*(W-L-R) : i*(W-L-R)/(pts.length-1));
   const y=v=> T+(H-T-B)*(1-(v-lo)/(hi-lo));
   let g=''; for(let k=0;k<=3;k++){ const v=lo+(hi-lo)*k/3; g+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L-4}" y="${y(v)+3}" text-anchor="end">${fmtNum(v)}</text>`; }
   const path=pts.map((p,i)=>`${i?'L':'M'}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join('');
   const lbls=[0,Math.floor((pts.length-1)/2),pts.length-1].filter((v,i,a)=>a.indexOf(v)===i).map(i=>`<text x="${x(i)}" y="${H-6}" text-anchor="${i===0?'start':i===pts.length-1?'end':'middle'}">${esc(pts[i].lx)}</text>`).join('');
-  const dots=pts.map((p,i)=>`<circle cx="${x(i)}" cy="${y(p.y)}" r="${pts.length>40?2.5:4}" fill="var(--s1)" stroke="var(--card)" stroke-width="2"/>`).join('');
+  let dots=pts.map((p,i)=>`<circle cx="${x(i)}" cy="${y(p.y)}" r="${pts.length>40?2.5:4}" fill="var(--s1)" stroke="var(--card)" stroke-width="2"/>`).join('');
+  let path2='';
+  if(opt.two){ const q=pts.map((p,i)=>[i,p.y2]).filter(a=>a[1]!=null);
+    path2=`<path d="${q.map(([i,v],j)=>`${j?'L':'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('')}" fill="none" stroke="var(--s2)" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round"/>`;
+    dots=q.map(([i,v])=>`<circle cx="${x(i)}" cy="${y(v)}" r="${pts.length>40?2:3}" fill="var(--s2)" stroke="var(--card)" stroke-width="1.5"/>`).join('')+dots; }
   const tip=chartFrame(el);
-  el.insertAdjacentHTML('beforeend',`<svg viewBox="0 0 ${W} ${H}"><g class="grid">${g}</g><path d="${path}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${dots}${lbls}<line class="cross" x1="0" x2="0" y1="${T}" y2="${H-B}" stroke="var(--muted)" stroke-dasharray="3 3" style="display:none"/><rect x="${L}" y="0" width="${W-L-R}" height="${H}" fill="transparent"/></svg>`);
+  el.insertAdjacentHTML('beforeend',`<svg viewBox="0 0 ${W} ${H}"><g class="grid">${g}</g>${path2}<path d="${path}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${dots}${lbls}<line class="cross" x1="0" x2="0" y1="${T}" y2="${H-B}" stroke="var(--muted)" stroke-dasharray="3 3" style="display:none"/><rect x="${L}" y="0" width="${W-L-R}" height="${H}" fill="transparent"/></svg>`);
   const svg=el.querySelector('svg'), cross=svg.querySelector('.cross');
   const move=ev=>{ const r=svg.getBoundingClientRect(); const cx=((ev.touches?ev.touches[0].clientX:ev.clientX)-r.left)/r.width*W;
     let best=0,bd=1e9; pts.forEach((p,i)=>{ const d=Math.abs(x(i)-cx); if(d<bd){bd=d;best=i;} });
@@ -2043,6 +2091,13 @@ function groupedBars(el, groups){
   svg.addEventListener('pointerleave',()=>tip.style.display='none');
 }
 function mountCharts(){
+  if(statsWk){
+    const t=d=>parseISO(d).getTime(), dl=d=>{ const x=parseISO(d); return `${x.getDate()}.${x.getMonth()+1}`; };
+    wkSeries.forEach((r,i)=>{ if(r.pts.length<2) return; const two = r.rm && !isAssist(r.e);
+      lineChart($('#chWk'+i), r.pts.map(p=>({t:t(p.date), lx:dl(p.date), y: r.rm? p.one : p.top, y2: two? p.top : undefined,
+        tip:`${fmtDate(p.date)}: ${r.rm? '1RM '+rmFmt(p.one)+' kg' : fw(p.top)+' '+r.unit} · ${p.sets}`})), {two}); });
+    return;
+  }
   const from=rangeStart();
   const ses=sortSessions(S.sessions.filter(s=>s.date>=from));
   const weeks={}; ses.forEach(s=>{ const m=mondayOf(s.date); weeks[m]=weeks[m]||{a:0,b:0}; if(s.status==='done') weeks[m].a++; else weeks[m].b++; });
@@ -2052,17 +2107,6 @@ function mountCharts(){
   lineChart($('#chVol'), ses.filter(s=>s.status==='done' && sessionVolume(s)>0).map(s=>({lx:dl(s), y:sessionVolume(s), tip:`${fmtDate(s.date)} ${s.type}: ${fmtNum(sessionVolume(s))} kg`})), {zero:true});
   lineChart($('#chFeel'), ses.filter(s=>s.status==='done' && s.post?.feeling).map(s=>({lx:dl(s), y:s.post.feeling, tip:`${fmtDate(s.date)} ${s.type}: feeling ${s.post.feeling}/5`})), {fixed:[1,5]});
   lineChart($('#chBW'), S.bodyweight.filter(b=>b.date>=from).sort((a,b)=>a.date<b.date?-1:1).map(b=>({lx:`${parseISO(b.date).getDate()}.${parseISO(b.date).getMonth()+1}`, y:b.kg, tip:`${fmtDate(b.date)}: ${fw(b.kg)} kg`})));
-  if(statsEx){
-    const pts=[]; let kind='w';
-    ses.filter(s=>s.status==='done').forEach(s=>{ const e=(s.exercises||[]).find(x=>x.name===statsEx); if(!e||!e.sets.some(x=>x.done)) return; kind=e.kind;
-      const v = hasWeight(e)? Math.max(...e.sets.filter(x=>x.done).map(x=>e1rm(e,x,s.date))) : topVal(e); if(isAssist(e)) kind='assist';
-      if(v>0) pts.push({lx:dl(s), y:v, tip:`${fmtDate(s.date)}: ${fmtNum(v)} ${isAssist(e)?'kg':unitOf(e)} · ${e.sets.filter(x=>x.done).map(x=>setLabel(e,x)).join(', ')}`}); });
-    lineChart($('#chEx'), pts);
-    const note=$('#exNote');
-    if(note){ const metric = kind==='time'?'Longest hold (sec)':kind==='dur'?'Duration (min)':kind==='assist'?'Estimated 1RM (kg, bodyweight − support; needs your bodyweight)':'Estimated 1RM (kg, Epley formula)';
-      const ch = pts.length>1? ((pts[pts.length-1].y/pts[0].y-1)*100):null;
-      note.textContent = metric + (ch!=null? ` · ${ch>=0?'+':''}${ch.toFixed(1)}% since first entry in range`:''); }
-  }
 }
 
 /* ================= SETTINGS ================= */
@@ -2297,7 +2341,7 @@ const MANUAL = [
     {id:'month', title:'Month view', where:'Today → 📅 Month · History · Stats', text:'Whole month with the same colors, plus workouts, skips, moves and adherence for that month. ‹ › switches months.'},
   ]},
   {id:'stats', title:'📊 Stats', items:[
-    {id:'muscle', title:'Muscle progress', where:'Stats', text:'Per muscle group and exercise: heaviest weight (or longest hold) first vs. latest in the chosen period.'},
+    {id:'muscle', title:'Progress per workout', where:'Stats → Workouts', text:'Each workout (Push, Legs …) shows its average time and how many exercises went up. Tap it to see every exercise: estimated 1-rep max (Epley, from your best working set), top weight, best ever, and a chart over time (1RM solid, top weight dashed). Change = first vs. latest in the chosen period; 🏆 PR = latest is your best 1RM ever.'},
     {id:'moved', title:'Moved workouts', where:'Stats → Moved workouts', text:'How often you moved, share of planned days, which weekday you move from most, moves that broke your limit, recent list.'},
     {id:'opp', title:'Skips & opportunity cost', where:'Stats', text:'Skip reasons, estimated missed volume and sets, time used elsewhere and your "worth it?" average.'},
     {id:'habits', title:'Stretching, time pressure, feeling', where:'Stats', text:'Stretch rate, time-limited vs. relaxed workouts, feeling and energy vs. performance, Apple Health averages, bodyweight chart.'},
@@ -2360,7 +2404,7 @@ document.addEventListener('click', ev=>{
   const a=t.dataset.act, v=t.dataset.v, W=S.active;
   if(a==='modalBg'){ if(ev.target===t) closeModal(); return; }
   switch(a){
-    case 'tab': if(v==='coach') coachStatus(); go(v); break;
+    case 'tab': if(v==='coach') coachStatus(); if(v==='stats') statsWk=null; go(v); break;
     // coach
     case 'coachNew': coachChat='new'; coachDraft=''; go('coach'); setTimeout(()=>{ const b=$('#coachIn'); if(b) b.focus(); }, 50); break;
     case 'coachOpen': coachChat=v; coachDraft=''; render(); coachScroll(); break;
@@ -2508,6 +2552,7 @@ document.addEventListener('click', ev=>{
     case 'delSes': if(confirm('Delete this entry?')){ S.sessions=S.sessions.filter(s=>s.id!==t.dataset.id); save(); const d=dayOpen; closeModal(); render(); if(d){ dayOpen=d; openModal(daySheet(d)); } } break;
     // stats & settings
     case 'range': statsRange=v; render(); break;
+    case 'statsWk': statsWk=v||null; window.scrollTo(0,0); render(); break;
     case 'override': S.settings.nextOverride=v||null; save(); render(); break;
     case 'restDay': { const d=+v, r=S.settings.restDays; S.settings.restDays = r.includes(d)? r.filter(x=>x!==d) : [...r,d]; save(); render(); break; }
     case 'skipAdv': S.settings.skipAdvances = v==='1'; save(); render(); break;
@@ -2569,7 +2614,6 @@ document.addEventListener('input', ev=>{
 document.addEventListener('change', ev=>{
   const t=ev.target;
   if(t.dataset.te!=null && tplEd){ tplEdInput(t); if(t.tagName==='SELECT') render(); return; }
-  if(t.id==='exSel'){ statsEx=t.value; render(); }
   if(t.dataset.coach){ C[t.dataset.coach]=t.value; cSave(); }
   if(t.dataset.rot!=null){ S.settings.rotation[+t.dataset.rot]=t.value; S.settings.nextOverride=null; save(); render(); }
   if((t.id==='importFile' || t.id==='verifyFile') && t.files[0]){
