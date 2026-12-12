@@ -21,5 +21,7 @@ Gym app (Coach tab) --HTTPS--> gym-widget worker (/coach/*) <--WebSocket-- bridg
    ```
    Optional: `"dataDir"` (default `~/gym-coach`), `"claude"` (path to claude.exe, found automatically).
 3. Start it: double-click `start-coach.cmd` (restarts itself if it stops), or `node coach/bridge.mjs`.
-   Autostart: Win+R → `shell:startup` → put a shortcut to `start-coach.cmd` there.
+   Autostart (hidden, at every login): right-click `install-autostart.ps1` → "Run with PowerShell".
+   It checks Node/config, registers the scheduled task "Gym Coach bridge" and starts it now; the log is `coach/bridge.log`.
+   Remove it again: `powershell -ExecutionPolicy Bypass -File coach\install-autostart.ps1 -Remove`.
 4. In the app: Coach tab → "PC online" → New chat.

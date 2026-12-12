@@ -11,3 +11,7 @@ Thumbs.db
 .vscode/
 .claude/settings.local.json
 .wrangler/
+
+# Coach bridge log
+*.log
+*.log.old

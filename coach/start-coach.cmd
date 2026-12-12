@@ -1,5 +1,5 @@
 @echo off
-rem Starts the Gym Coach bridge. For autostart: Win+R, shell:startup, put a shortcut to this file there.
+rem Starts the Gym Coach bridge in a visible window. For hidden autostart at login use install-autostart.ps1.
 cd /d "%~dp0"
 title Gym Coach bridge
 :loop
