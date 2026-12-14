@@ -1684,7 +1684,7 @@ function scanResume(){ (C.scans||[]).forEach(x=>{ if(x.status==='pending'){ cons
    app's storage; backupJson() adds them to data.json as `mem` and a restore writes them back.
    Reminders (G.reminders {train:'HH:MM', evening:'HH:MM', eveningHabits:[ids]}): rSync() sends only today's/next days'
    workout labels and the names of habits still open today to your own worker (/remind); its cron sends the pushes. */
-var GOALS_KEY='gym.goals.v1', G=null, gWeek=null, gQ=null, rTimer=null, rLast='', memCache={raw:null, set:null};
+var GOALS_KEY='gym.goals.v1', G=null, gWeek=null, gQ=null, rTimer=null, rLast='', memCache={raw:undefined, set:new Set()};
 try{ G=JSON.parse(localStorage.getItem(GOALS_KEY)||'null'); }catch(e){ G=null; }
 const EXAMPLE_GOALS = {
   title:'Goals (example)', year:new Date().getFullYear()+(new Date().getMonth()===11?1:0),
@@ -1833,7 +1833,7 @@ function viewMemory(){
   return `<div class="memwrap"><iframe id="memFrame" src="${esc(url)}" title="Memory"></iframe></div>`;
 }
 const memSnapshot = () => { const o={}; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k && k.startsWith('mem_')) o[k]=localStorage.getItem(k); } }catch(e){} return o; };
-function memRestore(o){ if(!o || typeof o!=='object') return 0; let n=0; for(const [k,v] of Object.entries(o)) if(k.startsWith('mem_') && typeof v==='string'){ try{ localStorage.setItem(k,v); n++; }catch(e){} } memCache.raw=null; return n; }
+function memRestore(o){ if(!o || typeof o!=='object') return 0; let n=0; for(const [k,v] of Object.entries(o)) if(k.startsWith('mem_') && typeof v==='string'){ try{ localStorage.setItem(k,v); n++; }catch(e){} } memCache.raw=undefined; return n; }
 /* ---- reminders through your own worker (needs the worker's cron, see widget/README.md) ---- */
 function rPayload(){
   const r=G && G.reminders; if(!r) return {off:true};
