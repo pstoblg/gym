@@ -1679,7 +1679,7 @@ function scanResume(){ (C.scans||[]).forEach(x=>{ if(x.status==='pending'){ cons
    Progress is part of S (and data.json): S.goals = {weeks:{[weekId]:{h:{[habitId]:n}, n:note}}, ms:{[milestoneId]:doneDate},
    logs:[{id,m,v,d}], days:{[date]:[habitId…]}} (days = habits ticked on that day, last 14 days, for the evening reminder).
    A habit's count is max(ticked, counted from the app): app 'gym' (done gym workouts), 'boulder' (done Pull + Boulder),
-   'activity:<text>' (activities whose name contains the text, e.g. activity:swim), 'memory' (days with Memory training).
+   'activity:<text>' (activities whose name contains the text; several with |, e.g. activity:swim|schwimm), 'memory' (days with Memory training).
    Memory tab: the Memory app (G.memoryUrl, default ../memory/) in an iframe. Same origin, so its mem_* keys live in this
    app's storage; backupJson() adds them to data.json as `mem` and a restore writes them back.
    Reminders (G.reminders {train:'HH:MM', evening:'HH:MM', eveningHabits:[ids]}): rSync() sends only today's/next days'
@@ -1745,7 +1745,7 @@ function gAuto(h, from, to){ // count from the app between from (incl.) and to (
   const a=h.app; if(!a) return 0; const inR=d=>d>=from && d<to;
   if(a==='gym') return S.sessions.filter(s=>isGym(s) && s.status==='done' && inR(s.date)).length;
   if(a==='boulder') return S.sessions.filter(s=>isGym(s) && s.status==='done' && s.boulder && inR(s.date)).length;
-  if(a.startsWith('activity:')){ const q=a.slice(9).toLowerCase(); return S.sessions.filter(s=>s.activity && inR(s.date) && String(s.activity).toLowerCase().includes(q)).length; }
+  if(a.startsWith('activity:')){ const qs=a.slice(9).toLowerCase().split('|').filter(Boolean); return S.sessions.filter(s=>s.activity && inR(s.date) && qs.some(q=>String(s.activity).toLowerCase().includes(q))).length; }
   if(a==='memory'){ let n=0; for(const d of memDays()) if(inR(d)) n++; return n; }
   return 0;
 }
