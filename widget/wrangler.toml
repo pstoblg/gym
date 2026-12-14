@@ -11,7 +11,3 @@ class_name = "GymDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["GymDO"]
-
-# daily reminders from the goals (training today, habits still open); see README
-[triggers]
-crons = ["*/15 * * * *"]

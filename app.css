@@ -391,32 +391,3 @@ body.notabs .dockbar{padding-bottom:max(8px, calc(env(safe-area-inset-bottom) - 
 /* half rep toggle under the steppers */
 .set .edit .half{grid-column:1/-1;min-height:0;padding:7px 0;font-size:14px;font-weight:700;border:1px dashed var(--line);background:transparent;color:var(--muted);border-radius:9px}
 .set .edit .half.on{border-style:solid;color:var(--accent);background:var(--accent-soft)}
-/* goals */
-.gpct{font-size:34px;font-weight:800;color:var(--accent)}.gpct small{font-size:16px}
-.ghab{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
-.ghab>div:first-child{min-width:0}
-.gtag{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--card2);color:var(--ink2)}
-.gdots{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end;flex:none;max-width:60%}
-.gdot{width:38px;height:38px;min-height:0;padding:0;border-radius:50%;font-size:12px;color:var(--muted)}
-.gdot.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.gbar{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:13px;color:var(--ink2)}
-.gbar span{width:88px;flex:none}.gbar i{flex:1;height:8px;border-radius:4px;background:var(--card2);overflow:hidden}.gbar b{display:block;height:100%;background:var(--accent)}
-.gh3{font-size:14px;margin:14px 0 2px;color:var(--ink2)}
-.gms{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
-.gms input{width:22px;height:22px;margin:1px 0 0;flex:none;accent-color:var(--accent)}
-.gms.done>span{color:var(--muted);text-decoration:line-through}
-.gmets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
-.gmet{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;min-height:0}
-.gbig{font-size:26px;font-weight:800}
-.gspark{width:100%;height:30px;margin-top:4px}
-.ggrid{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));gap:4px}
-.gcell{aspect-ratio:1;min-height:0;padding:0;border:0;border-radius:4px}
-.gcell.now{outline:2px solid var(--bad);outline-offset:1px}.gcell.sel{box-shadow:inset 0 0 0 2px var(--ink)}
-/* memory tab: the Memory app in a frame between status bar and tab bar */
-.memwrap{position:fixed;left:0;right:0;top:env(safe-area-inset-top);bottom:calc(64px + env(safe-area-inset-bottom));z-index:5;background:var(--bg)}
-.memwrap iframe{width:100%;height:100%;border:0;display:block}
-body.memview{overflow:hidden}
-/* 8 tabs: a bit tighter */
-nav.tabs{padding-left:2px;padding-right:2px}
-nav.tabs button{font-size:10px;letter-spacing:-.2px;min-width:0}
-nav.tabs svg{width:22px;height:22px}

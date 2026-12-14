@@ -11,4 +11,3 @@ Thumbs.db
 .vscode/
 .claude/settings.local.json
 .wrangler/
-!goals.example.json

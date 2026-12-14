@@ -25,9 +25,3 @@ Add it as a Shortcuts widget to the home screen (or as a control in Control Cent
 Optional, not needed for the workout: **Gym Status** = Get Contents of URL `…/status?k=KEY` (GET) → Show Notification.
 
 `scriptable-widget.js` is an optional info widget for the Scriptable app (iOS refreshes it only now and then).
-
-## Daily reminders (Goals)
-`wrangler.toml` has a cron trigger (every 15 min). If your goals.json has `reminders` (`train`, `evening`, `eveningHabits`),
-the app sends the plan for the next days and the habits still open today to `/remind`, and the server sends
-"Training today: …" at `train` on training days and "Still open today: …" at `evening`. Redeploy once after updating:
-`npx wrangler@4 deploy` in this folder.

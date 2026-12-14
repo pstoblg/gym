@@ -35,34 +35,8 @@ export default {
     if(!pcOk && (!env.KEY || k!==String(env.KEY).trim())) return text('Wrong or missing key', 401);
     const id=env.GYM_DO.idFromName('me');
     return env.GYM_DO.get(id).fetch(req);
-  },
-  // cron trigger (wrangler.toml, every 15 min): daily reminders from the goals (training today, habits still open)
-  async scheduled(ev, env, ctx){
-    const id=env.GYM_DO.idFromName('me');
-    ctx.waitUntil(env.GYM_DO.get(id).fetch('https://do/tick', {method:'POST'}));
   }
 };
-
-/* ---------- daily reminders ----------
-   The app sends POST /remind {tz, train:{at:'HH:MM', days:{date:label}}, eve:{at:'HH:MM', date, open:[habit names]}}
-   ({off:true} = none). The cron calls /tick: once per day each, at or after its time (up to 3 h late):
-   "Training today: <label>" on days with a planned workout, and in the evening the habits still open today. */
-export function localNow(now, tz){
-  let p={}; try{ for(const x of new Intl.DateTimeFormat('en-CA', {timeZone:tz||'Europe/Zurich', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'}).formatToParts(new Date(now))) p[x.type]=x.value; }
-  catch(e){ return localNow(now, 'Europe/Zurich'); }
-  return {date:`${p.year}-${p.month}-${p.day}`, hm:`${p.hour}:${p.minute}`};
-}
-const mins = hm => { const [h,m]=String(hm||'').split(':').map(Number); return (h||0)*60+(m||0); };
-export function remindersDue(r, now, sent){
-  const out=[]; if(!r || r.off) return out;
-  const loc=localNow(now, r.tz), due = at => /^\d{1,2}:\d{2}$/.test(at||'') && mins(loc.hm)>=mins(at) && mins(loc.hm)-mins(at)<180;
-  const day=r.train && r.train.days && r.train.days[loc.date];
-  if(day && due(r.train.at) && sent.t!==loc.date)
-    out.push({k:'t', date:loc.date, msg:{title:'Gym \u2013 Today', body:`Training today: ${day}\nNo time? 30-min version: first exercise + 2 sets of pull-ups`}});
-  if(r.eve && r.eve.date===loc.date && (r.eve.open||[]).length && due(r.eve.at) && sent.e!==loc.date)
-    out.push({k:'e', date:loc.date, msg:{title:'Gym \u2013 Still open today', body:r.eve.open.join(', ')}});
-  return out;
-}
 
 /* ---------- workout logic (pure, also used by the tests) ----------
    "Next" does every step that is ONE button in the app, once a workout runs (it never starts one).
@@ -251,10 +225,6 @@ export class GymDO {
       await this.st.put({snap:s, ops}); await this.schedule(s);
       return json({ok:true, pending:ops.length});
     }
-    if(p==='/remind'){ await this.st.put('remind', body); return json({ok:true}); }
-    if(p==='/tick'){ const r=await this.get('remind', null), sent=await this.get('rsent', {}); let n=0;
-      for(const d of remindersDue(r, now, sent)){ n+=await this.push(d.msg, true); sent[d.k]=d.date; }
-      await this.st.put('rsent', sent); return json({ok:true, sent:n}); }
     if(p==='/ops') return json({ops});
     if(p==='/fg'){
       await this.st.put('fg', {on:!!body.on, at:now});
