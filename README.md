@@ -25,3 +25,8 @@ and copies the result. Back in the app, tap *Paste Apple Health result*. Setup s
 
 ## Updating
 Push to `live`, then restart the app on the phone. Only bump `VERSION` in `sw.js` when the loader shell (index.html, manifest, icons) changes.
+
+## Goals and Memory
+- **Goals tab:** load your own `goals.json` (see `goals.example.json`): weekly habits, quarterly milestones, best values and optional daily reminders.
+  The goals file stays on the device; your progress is saved in data.json. Gym workouts, activities and Memory training count automatically.
+- **Memory tab:** the Memory app runs inside Gym, and its data is part of the same data.json backup.

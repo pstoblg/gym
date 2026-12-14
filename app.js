@@ -73,6 +73,7 @@ function defaultState(){
     sessions: [], bodyweight: [], active: null, healthPending: null, lastChange: 0,
     work: {}, // old work-hours log (feature removed; kept so logged data stays in backups)
     wAck: 0,  // last home-screen button press (op id) already applied
+    goals: {weeks:{}, ms:{}, logs:[], days:{}}, // progress on your goals.json (see GOALS)
     food: { goal:null, log:{} }, // calories & macros: goal from the Food wizard, log[date] = eaten items
   };
 }
@@ -134,6 +135,7 @@ function migrate(s){
   if(s.settings.warmRest==null) s.settings.warmRest = 60; // rest after a warm-up set, same for every exercise
   s.food = Object.assign({goal:null, log:{}}, s.food||{}); if(!s.food.log) s.food.log={};
   s.alts = s.alts || {}; // alternatives per template exercise: {[template name]: [{name, info, kind, muscle}]}, last used first
+  s.goals = Object.assign({weeks:{}, ms:{}, logs:[], days:{}}, s.goals||{});
   s.v = 5;
   return s;
 }
@@ -172,7 +174,7 @@ function tplCommit(){
 }
 const tplPendingNote = () => { const a=S.active; return a && a.tplDraft? `${keyLabel(a.key)} v${(S.templates[a.key].v||1)+1} is saved when the workout ends` : ''; };
 let S = load();
-function save(touch=true){ if(touch) S.lastChange=Date.now(); try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast('Could not save: '+e.message); } wSync(); }
+function save(touch=true){ if(touch) S.lastChange=Date.now(); try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast('Could not save: '+e.message); } wSync(); rSync(); }
 
 /* ---- Home-screen buttons: your own Cloudflare server (widget/worker.js) ----
    The app sends the current exercise on every change (wSnap → POST /state). The Shortcut button "Gym Next"
@@ -504,7 +506,7 @@ function runShortcut(name, input, text){
 }
 // Must be called from a tap handler (clipboard access needs a user gesture).
 // Every save carries a fresh marker (backupToken). "Check backup" reads data.json back and compares it with the app.
-const backupJson = () => JSON.stringify(S, null, 1); // includes a workout in progress, so a backup taken mid-workout keeps it
+const backupJson = () => JSON.stringify({...S, mem:memSnapshot()}, null, 1); // + the Memory tab's data (mem_* keys) // includes a workout in progress, so a backup taken mid-workout keeps it
 function saveToICloud(){
   S.settings.backupToken = uid(); S.settings.backupSavedAt = Date.now(); S.settings.icloudLast = Date.now(); save(false);
   const json = backupJson();
@@ -1672,6 +1674,192 @@ async function scanOpen(id){
 }
 function scanResume(){ (C.scans||[]).forEach(x=>{ if(x.status==='pending'){ const jid=x.job||x.id; jobPoll(jid, j=>scanUpdate(x.id, jid, j)); } }); }
 
+/* ================= GOALS + MEMORY =================
+   G = your own goals config, loaded from goals.json (own key gym.goals.v1). It is NOT part of data.json and never in the repo.
+   Progress is part of S (and data.json): S.goals = {weeks:{[weekId]:{h:{[habitId]:n}, n:note}}, ms:{[milestoneId]:doneDate},
+   logs:[{id,m,v,d}], days:{[date]:[habitId…]}} (days = habits ticked on that day, last 14 days, for the evening reminder).
+   A habit's count is max(ticked, counted from the app): app 'gym' (done gym workouts), 'boulder' (done Pull + Boulder),
+   'activity:<text>' (activities whose name contains the text, e.g. activity:swim), 'memory' (days with Memory training).
+   Memory tab: the Memory app (G.memoryUrl, default ../memory/) in an iframe. Same origin, so its mem_* keys live in this
+   app's storage; backupJson() adds them to data.json as `mem` and a restore writes them back.
+   Reminders (G.reminders {train:'HH:MM', evening:'HH:MM', eveningHabits:[ids]}): rSync() sends only today's/next days'
+   workout labels and the names of habits still open today to your own worker (/remind); its cron sends the pushes. */
+var GOALS_KEY='gym.goals.v1', G=null, gWeek=null, gQ=null, rTimer=null, rLast='', memCache={raw:null, set:null};
+try{ G=JSON.parse(localStorage.getItem(GOALS_KEY)||'null'); }catch(e){ G=null; }
+const EXAMPLE_GOALS = {
+  title:'Goals (example)', year:new Date().getFullYear()+(new Date().getMonth()===11?1:0),
+  areas:{body:'Body', mind:'Mind', life:'Life'},
+  focus:{1:'Build the habits', 2:'Get stronger', 3:'Push the numbers', 4:'Test everything'},
+  habits:[
+    {id:'gym', t:'Gym', n:4, a:'body', app:'gym'},
+    {id:'run', t:'Running', n:1, a:'body', app:'activity:run'},
+    {id:'mob', t:'Mobility 10 min', n:5, a:'body'},
+    {id:'mem', t:'Memory training', n:5, a:'mind', app:'memory'},
+    {id:'lang', t:'Language practice', n:3, a:'mind'},
+    {id:'plan', t:'Plan the week on Sunday', n:1, a:'life'}
+  ],
+  milestones:[
+    {id:'q1a', q:1, a:'body', t:'10 push-ups in a row more than at the start'},
+    {id:'q1b', q:1, a:'mind', t:'Memory training 4 weeks in a row'},
+    {id:'q2a', q:2, a:'body', t:'First strict pull-up'},
+    {id:'q3a', q:3, a:'body', t:'5 km under 30 min'},
+    {id:'q4a', q:4, a:'life', t:'Review the year'}
+  ],
+  metrics:[
+    {id:'push', t:'Max push-ups', u:'reps', g:50},
+    {id:'bw', t:'Bodyweight', u:'kg', app:'bw'}
+  ],
+  reminders:{train:'17:30', evening:'20:30', eveningHabits:['mem','lang']}
+};
+const goalsValid = g => !!(g && Array.isArray(g.habits) && Array.isArray(g.milestones) && Array.isArray(g.metrics));
+function goalsSet(g){
+  G=g; try{ g? localStorage.setItem(GOALS_KEY, JSON.stringify(g)) : localStorage.removeItem(GOALS_KEY); }catch(e){ toast('Could not save the goals: '+e.message); }
+  rLast=''; rSync();
+}
+function goalsPick(){
+  const i=document.createElement('input'); i.type='file'; i.accept='.json,application/json,text/plain';
+  i.onchange=()=>{ const f=i.files[0]; if(!f) return;
+    f.text().then(t=>{ try{ const g=JSON.parse(t); if(!goalsValid(g)) throw new Error('needs habits, milestones and metrics');
+      goalsSet(g); gWeek=null; gQ=null; toast('Goals loaded ✓'); go('goals'); }catch(e){ toast('goals.json: '+e.message); } }); };
+  i.click();
+}
+async function goalsExport(){
+  if(!G) return; const file=new File([JSON.stringify(G,null,1)],'goals.json',{type:'application/json'});
+  if(navigator.canShare && navigator.canShare({files:[file]})){ try{ await navigator.share({files:[file], title:'goals.json'}); return; }catch(e){ if(e.name==='AbortError') return; } }
+  const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download='goals.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+function weekId(dISO){
+  const t=parseISO(dISO); t.setDate(t.getDate()-((t.getDay()+6)%7)+3);
+  const y=t.getFullYear(), f=new Date(y,0,4);
+  return y+'-W'+pad(1+Math.round(((t-f)/864e5-3+((f.getDay()+6)%7))/7));
+}
+function memDays(){
+  let raw=null; try{ raw=localStorage.getItem('mem_log'); }catch(e){}
+  if(raw===memCache.raw) return memCache.set;
+  const set=new Set(); try{ for(const r of JSON.parse(raw||'[]')) if(Array.isArray(r) && typeof r[1]==='number') set.add(iso(new Date(r[1]))); }catch(e){}
+  memCache={raw, set}; return set;
+}
+const gW = wid => S.goals.weeks[wid] || {h:{}, n:''};
+const gHabits = mon => G.habits.filter(h=>(!h.from || addDays(mon,6)>=h.from) && (!h.to || mon<h.to));
+function gAuto(h, from, to){ // count from the app between from (incl.) and to (excl.)
+  const a=h.app; if(!a) return 0; const inR=d=>d>=from && d<to;
+  if(a==='gym') return S.sessions.filter(s=>isGym(s) && s.status==='done' && inR(s.date)).length;
+  if(a==='boulder') return S.sessions.filter(s=>isGym(s) && s.status==='done' && s.boulder && inR(s.date)).length;
+  if(a.startsWith('activity:')){ const q=a.slice(9).toLowerCase(); return S.sessions.filter(s=>s.activity && inR(s.date) && String(s.activity).toLowerCase().includes(q)).length; }
+  if(a==='memory'){ let n=0; for(const d of memDays()) if(inR(d)) n++; return n; }
+  return 0;
+}
+const gCount = (h, mon) => Math.max(gW(weekId(mon)).h[h.id]||0, gAuto(h, mon, addDays(mon,7)));
+function gScore(mon){ let a=0, b=0; for(const h of gHabits(mon)){ a+=Math.min(gCount(h,mon), h.n); b+=h.n; } return b? Math.round(a/b*100) : 0; }
+const gYear = () => +(G.year || parseISO(iso()).getFullYear());
+function gQuarterNow(){ const d=parseISO(iso()), y=gYear(); return d.getFullYear()<y? 1 : d.getFullYear()>y? 4 : Math.floor(d.getMonth()/3)+1; }
+const gDoneToday = h => { const t=iso(); return gAuto(h, t, addDays(t,1))>0 || (S.goals.days[t]||[]).includes(h.id); };
+function gTap(id, i){
+  const mon=gWeek||mondayOf(iso()), wid=weekId(mon), w=JSON.parse(JSON.stringify(gW(wid))), before=w.h[id]||0;
+  w.h[id] = before===i? i-1 : i; S.goals.weeks[wid]=w;
+  if(mon===mondayOf(iso())){ // remember what was ticked today (evening reminder)
+    const t=iso(), list=new Set(S.goals.days[t]||[]); if(w.h[id]>before) list.add(id); else list.delete(id);
+    S.goals.days[t]=[...list]; for(const d of Object.keys(S.goals.days)) if(d<addDays(t,-14)) delete S.goals.days[d];
+  }
+  save(); render();
+}
+function gSeries(m){
+  const s=S.goals.logs.filter(l=>l.m===m.id).map(l=>({d:l.d, v:num(l.v), id:l.id}));
+  if(m.app==='bw') for(const b of S.bodyweight) s.push({d:b.date, v:num(b.kg), auto:true});
+  if(m.app && m.app.startsWith('exercise:')){ const n=m.app.slice(9).toLowerCase();
+    for(const ses of doneSessions()) for(const e of ses.exercises||[]) if(String(e.name).toLowerCase()===n){ const v=topVal(e); if(v) s.push({d:ses.date, v, auto:true}); } }
+  return s.sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:0);
+}
+function gSpark(s){
+  if(s.length<2) return '';
+  const vs=s.map(p=>p.v), lo=Math.min(...vs), hi=Math.max(...vs), r=hi-lo||1;
+  const pts=s.map((p,i)=>`${(i/(s.length-1)*100).toFixed(1)},${(28-(p.v-lo)/r*26).toFixed(1)}`).join(' ');
+  return `<svg class="gspark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
+}
+function viewGoals(){
+  if(!goalsValid(G)) return `<h1>Goals</h1><div class="card"><h2>Load your goals</h2>
+    <p class="small ink2">Your goals live in your own <b>goals.json</b>, e.g. in iCloud Drive → Gym. It stays on this device and is not part of data.json.
+    Your progress (ticks, milestones, values) is saved with your workouts in data.json.</p>
+    <button class="primary big" data-act="goalsLoad">Load goals.json</button>
+    <button class="big" style="margin-top:8px" data-act="goalsExample">Try it with an example</button></div>`;
+  const today=iso(), mon=gWeek||mondayOf(today), wid=weekId(mon), w=gW(wid), q=gQ||gQuarterNow(), areas=G.areas||{};
+  const habits=gHabits(mon).map(h=>{ const man=w.h[h.id]||0, au=gAuto(h, mon, addDays(mon,7)), c=Math.max(man,au);
+    return `<div class="ghab"><div><b>${esc(h.t)}</b>${h.a&&areas[h.a]?` <span class="gtag">${esc(areas[h.a])}</span>`:''}${au?`<div class="small muted">${au}× from the app</div>`:''}</div>
+      <div class="gdots">${Array.from({length:h.n},(_,i)=>`<button class="gdot ${i<c?'on':''}" data-act="gDot" data-v="${esc(h.id)}" data-i="${i+1}" aria-label="${esc(h.t)} ${i+1}/${h.n}">${i+1}</button>`).join('')}</div></div>`; }).join('');
+  const qList=G.milestones.filter(m=>+m.q===q), qDone=qList.filter(m=>S.goals.ms[m.id]).length, allDone=G.milestones.filter(m=>S.goals.ms[m.id]).length;
+  const pct=(a,b)=>b? Math.round(a/b*100) : 0;
+  const order=[...Object.keys(areas), ...new Set(qList.map(m=>m.a).filter(a=>!(a in areas)))];
+  const ms=order.filter(a=>qList.some(m=>m.a===a)).map(a=>`<h3 class="gh3">${esc(areas[a]||a||'Other')}</h3>${qList.filter(m=>m.a===a).map(m=>
+    `<label class="gms ${S.goals.ms[m.id]?'done':''}"><input type="checkbox" data-gms="${esc(m.id)}" ${S.goals.ms[m.id]?'checked':''}><span>${esc(m.t)}${S.goals.ms[m.id]?` <span class="small muted">${fmtDate(S.goals.ms[m.id])}</span>`:''}</span></label>`).join('')}`).join('');
+  const mets=G.metrics.map(m=>{ const s=gSeries(m), l=s[s.length-1], f=s[0], ch=s.length>1? Math.round((l.v-f.v)*100)/100 : 0;
+    return `<button class="gmet" data-act="gMet" data-v="${esc(m.id)}"><span class="small muted">${esc(m.t)}${m.g!=null?` · goal ${esc(m.g)}`:''}</span>
+      <span class="gbig">${l? esc(fw(l.v)) : '–'} <small class="muted">${esc(m.u||'')}</small></span>
+      <span class="small muted">${l? fmtDate(l.d) : 'no value yet'}${ch? ` · ${ch>0?'+':''}${fw(ch)} since start` : ''}</span>${gSpark(s)}</button>`; }).join('');
+  const y=gYear(), y0=mondayOf(`${y}-01-04`), nowMon=mondayOf(today); let grid='';
+  for(let i=0;i<52;i++){ const m=addDays(y0,i*7), s=m<=nowMon? gScore(m) : 0;
+    grid+=`<button class="gcell ${m===nowMon?'now':''} ${m===mon?'sel':''}" data-act="gWeekGo" data-v="${m}" aria-label="${weekId(m)} ${s}%" style="background:${s? `color-mix(in srgb,var(--accent) ${Math.max(18,s)}%,var(--card2))` : 'var(--card2)'}"></button>`; }
+  return `<div class="row between"><h1>${esc(G.title||'Goals')}</h1><span class="gpct">${gScore(mon)}<small>%</small></span></div>
+  <div class="card">
+    <div class="row between"><button class="icon" data-act="gWeekStep" data-v="-7" aria-label="Previous week">‹</button>
+      <div style="text-align:center"><b>Week ${wid.slice(6)}${mon===nowMon?' · now':''}</b><div class="small muted">${fmtDate(mon)} – ${fmtDate(addDays(mon,6))}</div></div>
+      <button class="icon" data-act="gWeekStep" data-v="7" aria-label="Next week">›</button></div>
+    ${mon!==nowMon?'<button class="link" data-act="gWeekGo" data-v="">Back to this week</button>':''}
+    ${habits || '<p class="small muted">No habits this week.</p>'}
+    <textarea class="auto" rows="2" data-gnote placeholder="Week review: what went well, what blocked you, what changes next week?">${esc(w.n||'')}</textarea>
+  </div>
+  <div class="card">
+    <div class="chips">${[1,2,3,4].map(i=>`<button class="chip ${i===q?'on':''}" data-act="gQ" data-v="${i}">Q${i}</button>`).join('')}</div>
+    ${G.focus&&G.focus[q]?`<p class="small ink2" style="margin:10px 0 0"><b>Focus:</b> ${esc(G.focus[q])}</p>`:''}
+    <div class="gbar"><span>Q${q} ${qDone}/${qList.length}</span><i><b style="width:${pct(qDone,qList.length)}%"></b></i></div>
+    <div class="gbar"><span>Year ${allDone}/${G.milestones.length}</span><i><b style="width:${pct(allDone,G.milestones.length)}%"></b></i></div>
+    ${ms || '<p class="small muted">No milestones in this quarter.</p>'}
+  </div>
+  <h2>Best values</h2><div class="gmets">${mets}</div>
+  <div class="card"><h2>${y} week by week</h2><div class="ggrid">${grid}</div></div>`;
+}
+function gMetSheet(id){
+  const m=G.metrics.find(x=>x.id===id); if(!m) return '';
+  const s=gSeries(m).slice().reverse();
+  return `<h2>${esc(m.t)}${m.u?` (${esc(m.u)})`:''}</h2>
+    <label class="f">Value</label><input id="gVal" inputmode="decimal">
+    <label class="f">Date</label><input id="gDate" type="date" value="${iso()}">
+    <div class="grid2" style="margin-top:12px"><button class="big" data-act="closeModal">Close</button><button class="primary big" data-act="gLogSave" data-v="${esc(m.id)}">Save</button></div>
+    ${m.app==='bw'?'<p class="small muted">Bodyweight entries from your workouts are included.</p>':''}
+    <div style="margin-top:12px">${s.map(p=>`<div class="list-item"><span>${fmtDate(p.d)} ${p.d.slice(0,4)} · <b>${esc(fw(p.v))}</b>${p.auto?' <span class="small muted">from workouts</span>':''}</span>
+      ${p.id?`<button class="link" style="color:var(--bad)" data-act="gLogDel" data-v="${esc(p.id)}" data-m="${esc(m.id)}">Delete</button>`:''}</div>`).join('')}</div>`;
+}
+function viewMemory(){
+  const url=(G && G.memoryUrl) || '../memory/';
+  return `<div class="memwrap"><iframe id="memFrame" src="${esc(url)}" title="Memory"></iframe></div>`;
+}
+const memSnapshot = () => { const o={}; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k && k.startsWith('mem_')) o[k]=localStorage.getItem(k); } }catch(e){} return o; };
+function memRestore(o){ if(!o || typeof o!=='object') return 0; let n=0; for(const [k,v] of Object.entries(o)) if(k.startsWith('mem_') && typeof v==='string'){ try{ localStorage.setItem(k,v); n++; }catch(e){} } memCache.raw=null; return n; }
+/* ---- reminders through your own worker (needs the worker's cron, see widget/README.md) ---- */
+function rPayload(){
+  const r=G && G.reminders; if(!r) return {off:true};
+  const t=iso(), out={tz:Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Zurich'};
+  if(r.train){ const days={}; for(const p of planDays(8)) if(p.key && p.key!=='rest') days[p.date]=keyLabel(p.key); out.train={at:r.train, days}; }
+  if(r.evening){ const hs=(r.eveningHabits||[]).map(id=>G.habits.find(h=>h.id===id)).filter(Boolean);
+    out.eve={at:r.evening, date:t, open:hs.filter(h=>!gDoneToday(h)).map(h=>h.t)}; }
+  return out;
+}
+function rSync(force){
+  if(!wOn() || !S.settings.wPush) return;
+  clearTimeout(rTimer);
+  rTimer=setTimeout(()=>{ const body=rPayload(), j=JSON.stringify(body); if(j===rLast && !force) return; rLast=j;
+    wApi('/remind', body).then(r=>{ if(force) toast(r.ok? 'Reminders sent to your server ✓' : 'Server answered '+r.status); }).catch(()=>{ rLast=''; if(force) toast('Server not reachable'); }); }, force? 0 : 800);
+}
+function goalsSettingsCard(){
+  const r=G && G.reminders;
+  return `<div class="card"><h2>🎯 Goals & reminders</h2>
+    <p class="small ink2" style="margin:0 0 8px">${goalsValid(G)? `<b>${esc(G.title||'Goals')}</b>: ${G.habits.length} habits, ${G.milestones.length} milestones, ${G.metrics.length} values. Stored only on this device (not in data.json).` : 'No goals.json loaded yet.'}</p>
+    <div class="grid2"><button data-act="goalsLoad">${goalsValid(G)?'Replace goals.json':'Load goals.json'}</button><button data-act="goalsExport" ${G?'':'disabled'}>Export goals.json</button></div>
+    ${r? `<p class="small ink2" style="margin:10px 0 0">${r.train?`Training reminder at <b>${esc(r.train)}</b> on training days. `:''}${r.evening?`At <b>${esc(r.evening)}</b> a push if still open: ${esc((r.eveningHabits||[]).map(id=>(G.habits.find(h=>h.id===id)||{}).t||id).join(', '))}.`:''}</p>
+      <p class="small muted" style="margin:4px 0 0">Needs the home-screen server with notifications on (above) and the worker deployed with its cron trigger.</p>
+      <button class="link" data-act="remindNow" ${wOn()&&S.settings.wPush?'':'disabled'}>Send today's reminder plan to the server now</button>` : ''}
+    ${G? '<button class="link" style="color:var(--bad)" data-act="goalsRemove">Remove goals from this device</button>' : ''}</div>`;
+}
+
 /* ================= shell ================= */
 let VIEW = S.active ? 'workout' : 'today';
 let statsRange = 'all', statsWk = null, histFilter='all', calMonth = iso().slice(0,7);
@@ -1681,6 +1869,8 @@ const ICONS = {
   history:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   stats:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
   food:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3v8M4 3v5a3 3 0 0 0 6 0V3M7 11v10M17 21V3c-2.2 1-3.5 3.6-3.5 7 0 2 1 3 3.5 3"/></svg>',
+  goals:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>',
+  memory:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="12" height="15" rx="2"/><path d="M8 3h11a2 2 0 0 1 2 2v13"/></svg>',
   coach:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
   settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>',
 };
@@ -1689,7 +1879,7 @@ function renderTabs(){
   const off = !S.profile.onboarded || !!S.active;
   document.body.classList.toggle('notabs', off);
   if(off){ $('#tabs').innerHTML=''; return; }
-  const tabs = [['today','Today'],...(S.active?[['workout','Workout']]:[]),['history','History'],['stats','Stats'],['food','Food'],['coach','Coach'],['settings','Settings']];
+  const tabs = [['today','Today'],...(S.active?[['workout','Workout']]:[]),['goals','Goals'],['memory','Memory'],['history','History'],['stats','Stats'],['food','Food'],['coach','Coach'],['settings','Settings']];
   $('#tabs').innerHTML = tabs.map(([k,l])=>`<button data-act="tab" data-v="${k}" class="${VIEW===k?'on':''}">${ICONS[k]}${l}</button>`).join('');
 }
 function render(){
@@ -1697,7 +1887,9 @@ function render(){
   else if(VIEW==='workout') VIEW='today';
   applyTheme(); renderTabs(); wakeSync();
   if(!S.profile.onboarded){ $('#app').innerHTML = viewOnboarding(); renderTimer(); return; }
-  $('#app').innerHTML = updateBanner() + ({today:viewToday, workout:viewWorkout, history:viewHistory, stats:viewStats, coach:viewCoach, food:viewFood, settings:viewSettings}[VIEW]||viewToday)();
+  document.body.classList.toggle('memview', VIEW==='memory');
+  if(VIEW==='memory' && $('#memFrame')){ renderTimer(); return; } // keep the Memory app running (no reload)
+  $('#app').innerHTML = updateBanner() + ({today:viewToday, workout:viewWorkout, history:viewHistory, stats:viewStats, coach:viewCoach, food:viewFood, settings:viewSettings, goals:viewGoals, memory:viewMemory}[VIEW]||viewToday)();
   if (VIEW==='stats') mountCharts();
   renderTimer(); tick(); growAll($('#app'));
   if (VIEW==='workout') afterWorkoutRender();
@@ -3071,6 +3263,7 @@ function viewSettings(){
       <button class="${st.wPush?'':'primary'}" data-act="wPushOn">${st.wPush?'Notifications on ✓':'Turn on notifications'}</button></div>
     ${st.wPush?'<button class="link" data-act="wPushTest">Send a test notification</button>':''}
   </div>
+  ${goalsSettingsCard()}
     <label class="f">Weight step for +/− buttons (kg)</label><input data-set="step" inputmode="decimal" value="${fw(st.step)}">
     <label class="f">Weight increase when all sets hit the top of the rep range twice (or top +1 once) (kg)</label><input data-set="progStep" inputmode="decimal" value="${fw(st.progStep)}">
     <label class="f">Keep the screen on during a workout</label>
@@ -3281,7 +3474,21 @@ document.addEventListener('click', ev=>{
   const a=t.dataset.act, v=t.dataset.v, W=S.active;
   if(a==='modalBg'){ if(ev.target===t) closeModal(); return; }
   switch(a){
-    case 'tab': if(v==='coach' || v==='food') coachStatus(); if(v==='food'){ foodSub=null; foodDay=iso(); } if(v==='stats') statsWk=null; go(v); break;
+    case 'tab': if(v==='coach' || v==='food') coachStatus(); if(v==='food'){ foodSub=null; foodDay=iso(); } if(v==='stats') statsWk=null; if(VIEW==='memory') rSync(); go(v); break;
+    // goals
+    case 'goalsLoad': goalsPick(); break;
+    case 'goalsExample': goalsSet(JSON.parse(JSON.stringify(EXAMPLE_GOALS))); go('goals'); toast('Example loaded. Load your own goals.json in Settings.'); break;
+    case 'goalsExport': goalsExport(); break;
+    case 'goalsRemove': if(confirm('Remove the goals from this device? Your progress stays in data.json.')){ goalsSet(null); render(); } break;
+    case 'remindNow': rSync(true); break;
+    case 'gDot': gTap(v, +t.dataset.i); break;
+    case 'gWeekStep': gWeek=addDays(gWeek||mondayOf(iso()), +v); render(); break;
+    case 'gWeekGo': gWeek=v||null; go('goals'); break;
+    case 'gQ': gQ=+v; render(); break;
+    case 'gMet': openModal(gMetSheet(v)); break;
+    case 'gLogSave': { const val=$('#gVal').value.trim(), d=$('#gDate').value||iso(); if(!val || !isFinite(num(val))){ toast('Enter a number'); break; }
+      S.goals.logs.push({id:uid(), m:v, v:num(val), d}); save(); openModal(gMetSheet(v)); render(); break; }
+    case 'gLogDel': S.goals.logs=S.goals.logs.filter(l=>l.id!==v); save(); openModal(gMetSheet(t.dataset.m)); render(); break;
     // coach
     // food
     case 'foodDay': foodDay = v==='0'? iso() : addDays(foodDay, +v); render(); break;
@@ -3536,6 +3743,7 @@ document.addEventListener('input', ev=>{
   else if(t.dataset.pre && W){ W.pre=W.pre||{}; W.pre[t.dataset.pre]=t.value; save(); }
   else if(t.dataset.post && W){ W.post=W.post||{}; W.post[t.dataset.post]=t.value; save(); }
   else if(t.hasAttribute('data-notes') && W){ W.notes=t.value; save(); }
+  else if(t.dataset.gnote!=null){ const mon=gWeek||mondayOf(iso()), wid=weekId(mon), w=JSON.parse(JSON.stringify(gW(wid))); w.n=t.value; S.goals.weeks[wid]=w; save(); }
   else if(t.id==='coachIn'){ coachDraft=t.value; }
   else if(t.dataset.fr && fr){ frInput(t); }
   else if(t.dataset.fw && fwiz){ foodWizInput(t); }
@@ -3549,6 +3757,7 @@ document.addEventListener('change', ev=>{
   const t=ev.target;
   if(t.dataset.te!=null && tplEd){ tplEdInput(t); if(t.tagName==='SELECT') render(); return; }
   if(t.dataset.coach){ C[t.dataset.coach]=t.value; cSave(); }
+  if(t.dataset.gms!=null){ if(t.checked) S.goals.ms[t.dataset.gms]=iso(); else delete S.goals.ms[t.dataset.gms]; save(); render(); }
   if(t.dataset.fr && fr && (t.dataset.fr==='meal' || t.dataset.fr==='date')) frInput(t);
   if(t.dataset.fw==='cycle' && fwiz) foodWizInput(t);
   if(t.id==='foodPhoto' && t.files[0]){ const f=t.files[0]; t.value=''; scanStart(f); }
@@ -3559,23 +3768,23 @@ document.addEventListener('change', ev=>{
       if(t.id==='verifyFile'){ verifyBackupFile(r.result); return; }
       try{ const d=JSON.parse(r.result); if(!d.v||!Array.isArray(d.sessions)) throw new Error('Not a backup file');
         if(confirm(`Restore ${d.sessions.length} entries from this backup? This replaces the data on this device.`)){
-          S=migrate(d); if(S.profile.name) S.profile.onboarded=true; save(); go('today'); toast('Backup restored'); } }
+          const mem=d.mem; delete d.mem; memRestore(mem); S=migrate(d); if(S.profile.name) S.profile.onboarded=true; save(); go('today'); toast('Backup restored'); } }
       catch(e){ toast('Import failed: '+e.message); } };
     r.readAsText(t.files[0]); t.value=''; }
 });
 async function exportData(){
-  const json=JSON.stringify(S,null,1), name=`gym-backup-${iso()}.json`;
+  const json=backupJson(), name=`gym-backup-${iso()}.json`;
   const file=new File([json],name,{type:'application/json'});
   if(navigator.canShare && navigator.canShare({files:[file]})){ try{ await navigator.share({files:[file], title:name}); return; }catch(e){ if(e.name==='AbortError') return; } }
   const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 }
 // Coming back from the Shortcuts app: reload state from storage and refresh (unless a sheet is open)
-document.addEventListener('visibilitychange',()=>{ wFg(!document.hidden); if(!document.hidden) wPull(); });
+document.addEventListener('visibilitychange',()=>{ wFg(!document.hidden); if(!document.hidden) wPull(); else rSync(); });
 setInterval(()=>{ if(!document.hidden && S.active && wOn()){ wPull(); if(Date.now()-wFgAt>60000) wFg(true); } }, 15000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden){ S = load(); if(!$('#modal').innerHTML) render(); else if(dayOpen){ const d=dayOpen, sc=$('#modal .sheet').scrollTop; openModal(daySheet(d)); dayOpen=d; $('#modal .sheet').scrollTop=sc; } else tick(); } wakeSync(); });
 document.addEventListener('touchcancel',()=>{ if(sh){ sh.d=0; sheetEnd(); } woPull=null; if(ptr){ ptr=null; ptrShow(0); } });
 
 render();
-wFg(true); wPull(); wSync(); coachResume();
+wFg(true); wPull(); wSync(); rSync(); coachResume();
 window.__gymBooted = true; // tells the loader this version started fine
 if(window.GymLoader && GymLoader.justUpdated) setTimeout(()=>toast('Updated to the latest version ✓'), 300);
